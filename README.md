@@ -27,7 +27,7 @@ Bemol se une a tu canal de voz y reproduce canciones y playlists de YouTube. Est
 
 1. **New Application → Bot → Reset Token**. Copia el token.
 2. En **Bot → Privileged Gateway Intents**, activa *Message Content* solo si quieres usar `Bemol pon ...` sin mención (ver [Intents](#intents-y-permisos)).
-3. **OAuth2 → URL Generator**: scopes `bot` y `applications.commands`; permisos *Connect*, *Speak*, *Send Messages*, *Embed Links*, *Read Message History* y *Set Voice Channel Status*.
+3. **OAuth2 → URL Generator**: scopes `bot` y `applications.commands`; permisos *View Channels*, *Connect*, *Speak*, *Send Messages*, *Embed Links*, *Read Message History* y *Set Voice Channel Status*. Para el canal de música, añade *Manage Messages*.
 4. Abre la URL generada e invita el bot a tu servidor.
 5. Copia el **Application ID** (General Information).
 
@@ -43,7 +43,7 @@ Rellena al menos `DISCORD_TOKEN` y `DISCORD_CLIENT_ID`. El resto es opcional:
 | --- | --- |
 | `DISCORD_GUILD_ID` | Registra los slash commands solo en ese servidor (al instante; útil en desarrollo) |
 | `WAKE_WORD` | Palabra de activación en el chat. Por defecto `Bemol` |
-| `MUSIC_CHANNEL_ID` | Canal de texto donde se pueden escribir `pon`, `skip`, `cola` sin prefijo |
+| `MUSIC_CHANNEL_ID` | Canal de música por defecto: cada mensaje es un pedido y el panel queda fijo. `/config canal` lo sustituye por servidor |
 | `DEFAULT_VOLUME` | Volumen inicial, 0-150. Por defecto 50 |
 | `YOUTUBE_COOKIES` | Ruta a un `cookies.txt` de YouTube. Si dejas `cookies.txt` en la carpeta del proyecto se usa solo |
 | `MESSAGE_CONTENT_INTENT` | `false` para arrancar sin el intent privilegiado *Message Content* |
@@ -157,8 +157,20 @@ Cada servidor guarda su propia configuración en una base de datos SQLite (`data
 | `/config 247` | Quedarse en el canal aunque no suene nada ni haya nadie |
 | `/config autodc` | Minutos sin música o sin gente antes de salir (0 = nunca) |
 | `/config volumen` | Volumen inicial del servidor |
-| `/config canal` | Canal de texto para el panel cuando no hay otro |
+| `/config canal` | Canal de música: cada mensaje es una canción y el panel queda fijo (ver abajo) |
 | `/config autoplay` | Al acabarse la cola, seguir con canciones parecidas |
+
+### Canal de música (`/config canal`)
+
+En el canal de música **cualquier mensaje es un pedido**: escribes `Die For You — The Weeknd` o pegas un enlace, Bemol la pone, borra tu mensaje y deja una confirmación breve que desaparece sola. En el canal queda un único **panel fijo** que muestra siempre lo que suena, se haya pedido la música desde donde sea.
+
+- `/config canal canal:#música` lo activa en ese canal. Sin canal, lo quita.
+- Si no configuras ninguno, se usa `MUSIC_CHANNEL_ID` del `.env`.
+- El historial que ya tenía el canal no se toca: solo se borra lo que llega después de activar el panel.
+
+Dentro del canal también se entienden órdenes cortas: `skip`, `pausa`, `sigue`, `para`, `cola`, `mezcla`, `volumen 50`, `quita 3`, `busca salsa`. Las que coinciden con títulos solo cuentan como orden si van solas: `sigue` reanuda, pero `Sigue así` es una canción. Fuera del canal de música, Bemol sigue respondiendo a `/play`, a los botones y a `Bemol pon ...`.
+
+Requiere el intent **Message Content** y, en ese canal, el permiso *Gestionar mensajes* para borrar los pedidos.
 
 ### Reanudación tras reinicios
 

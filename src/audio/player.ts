@@ -26,6 +26,7 @@ import { getMusicTextChannel } from "../discord/channels.js";
 import { isDj, listeners } from "../discord/permissions.js";
 import { farewellEmbed, panelMovedEmbed, playerPanel } from "../discord/embeds.js";
 import { musicEmoji, setVoiceStatus, statusText } from "../discord/voiceStatus.js";
+import { isRequestChannel, requestChannelIdOf, setRequestHeaderIdle, updateRequestHeader } from "../discord/requestChannel.js";
 import {
   createTrackStream,
   resolveTracks,
@@ -226,6 +227,16 @@ export class GuildPlayer {
 
   get panelMessageId(): string | null {
     return this.panel?.id ?? null;
+  }
+
+  /** ¿El chat de esta sesión es el canal de música del servidor? */
+  get inRequestChannel(): boolean {
+    return isRequestChannel(this.guildId, this.textChannel?.id);
+  }
+
+  /** ¿Ese mensaje es un panel vivo (el normal o el fijo del canal de música)? */
+  isLivePanel(messageId: string): boolean {
+    return messageId === this.panel?.id || messageId === getGuildSettings(this.guildId).requestPanelMessageId;
   }
 
   get guildName(): string {
@@ -611,6 +622,8 @@ export class GuildPlayer {
     if (panel) {
       await panel.edit({ embeds: [farewell], components: [] }).catch(() => undefined);
     }
+    // El panel fijo del canal de música vuelve a las instrucciones.
+    if (requestChannelIdOf(this.guildId)) await setRequestHeaderIdle(this.guild);
   }
 
   private async handleDisconnect(reason?: VoiceConnectionDisconnectReason, closeCode?: number): Promise<void> {
@@ -777,6 +790,23 @@ export class GuildPlayer {
     if (!channel?.isTextBased()) return;
 
     const payload = playerPanel(this);
+
+    // El canal de música tiene un panel fijo que refleja siempre lo que suena,
+    // se haya pedido la música desde donde sea.
+    const requestId = requestChannelIdOf(this.guildId);
+    if (requestId) void updateRequestHeader(this.guild, payload);
+
+    if (requestId && channel.id === requestId) {
+      // Aquí el panel es ese mensaje fijo: no publicamos otro ni lo movemos.
+      const stray = this.panel;
+      this.panel = null;
+      if (stray && stray.channelId !== requestId) {
+        await stray.edit({ embeds: [panelMovedEmbed(channel.id)], components: [] }).catch(() => undefined);
+      } else if (stray && stray.id !== getGuildSettings(this.guildId).requestPanelMessageId) {
+        await stray.delete().catch(() => undefined);
+      }
+      return;
+    }
 
     if (this.panel && this.panel.channelId !== channel.id) {
       // El panel vive en otro canal de texto (por ejemplo, la respuesta a un

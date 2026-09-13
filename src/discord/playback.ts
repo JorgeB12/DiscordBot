@@ -17,6 +17,7 @@ import type { Requester, Song } from "../audio/musicPlayer.js";
 import type { LibrarySong } from "../db/library.js";
 import { rememberSongs } from "./library.js";
 import { errorEmbed, playerPanel, playlistQueuedEmbed, queuedEmbed } from "./embeds.js";
+import { CONFIRM_MS, autoDelete, isRequestChannel, requestConfirmEmbed } from "./requestChannel.js";
 
 /**
  * Piezas compartidas para poner música desde cualquier sitio (slash, botones,
@@ -82,22 +83,24 @@ export async function playFor(
   textChannel: GuildTextBasedChannel | null,
 ): Promise<MusicReply> {
   const channel = member.voice.channel;
+  const inRequest = isRequestChannel(member.guild.id, textChannel?.id);
   if (!channel) {
-    return { embeds: [errorEmbed("Métete a un canal de voz y pongo la canción.")] };
+    return transientIf(inRequest, { embeds: [errorEmbed("Métete a un canal de voz y pongo la canción.")] });
   }
 
   let player: GuildPlayer | null = null;
   try {
     player = await joinChannel(channel, textChannel);
     player.setTextChannel(textChannel);
-    const result = await player.playQuery(query, requesterOf(member), { adoptPanel: true });
+    // En el canal de música el panel es el mensaje fijo: no adoptamos la respuesta.
+    const result = await player.playQuery(query, requesterOf(member), { adoptPanel: !inRequest });
     rememberSongs(result.songs);
     return replyFor(player, result.songs, result.started, result.playlistTitle, result.pendingCount ?? 0);
   } catch (error) {
     console.error("[music] failed", error);
     void player?.publishPanel();
     const message = error instanceof Error ? error.message : "No pude poner esa canción.";
-    return { embeds: [errorEmbed(message)] };
+    return transientIf(inRequest, { embeds: [errorEmbed(message)] });
   }
 }
 
@@ -109,11 +112,12 @@ export async function playSongs(
   options: { label?: string; shuffle?: boolean } = {},
 ): Promise<MusicReply> {
   const channel = member.voice.channel;
+  const inRequest = isRequestChannel(member.guild.id, textChannel?.id);
   if (!channel) {
-    return { embeds: [errorEmbed("Métete a un canal de voz y pongo la música.")] };
+    return transientIf(inRequest, { embeds: [errorEmbed("Métete a un canal de voz y pongo la música.")] });
   }
   if (!songs.length) {
-    return { embeds: [errorEmbed("No hay canciones que poner.")] };
+    return transientIf(inRequest, { embeds: [errorEmbed("No hay canciones que poner.")] });
   }
 
   const requester = requesterOf(member);
@@ -129,17 +133,23 @@ export async function playSongs(
   try {
     player = await joinChannel(channel, textChannel);
     player.setTextChannel(textChannel);
-    const result = await player.playSongs(list, { adoptPanel: true });
+    const result = await player.playSongs(list, { adoptPanel: !inRequest });
     return replyFor(player, result.songs, result.started, options.label);
   } catch (error) {
     console.error("[music] failed", error);
     void player?.publishPanel();
     const message = error instanceof Error ? error.message : "No pude poner la música.";
-    return { embeds: [errorEmbed(message)] };
+    return transientIf(inRequest, { embeds: [errorEmbed(message)] });
   }
 }
 
 function replyFor(player: GuildPlayer, songs: Song[], started: boolean, label?: string, pendingCount = 0): MusicReply {
+  // Canal de pedidos: confirmación breve que se borra sola; el panel fijo ya enseña lo demás.
+  if (player.inRequestChannel) {
+    return transientIf(true, {
+      embeds: [requestConfirmEmbed({ songs, started, label, pendingCount, position: player.queue.length })],
+    });
+  }
   if (songs.length > 1 || pendingCount > 0) {
     return {
       embeds: [playlistQueuedEmbed(label, songs, started, player, pendingCount)],
@@ -153,6 +163,18 @@ function replyFor(player: GuildPlayer, songs: Song[], started: boolean, label?: 
     return { ...playerPanel(player), onSent: (sent) => player.adoptPanel(sent) };
   }
   return { embeds: [queuedEmbed(song, player.queue.length, player)] };
+}
+
+/** Si `on`, la respuesta se borra sola tras publicarse (canal de música). */
+export function transientIf(on: boolean, reply: MusicReply, ms = CONFIRM_MS): MusicReply {
+  if (!on) return reply;
+  return {
+    ...reply,
+    onSent: async (sent) => {
+      await reply.onSent?.(sent);
+      autoDelete(sent, ms);
+    },
+  };
 }
 
 export function requesterOf(member: GuildMember): Requester {

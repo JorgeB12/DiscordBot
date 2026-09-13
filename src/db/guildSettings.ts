@@ -21,6 +21,8 @@ export type GuildSettings = {
   /** Emisora que suena de fondo en modo 24/7 cuando la cola se vacía. */
   radio247Name: string | null;
   radio247Url: string | null;
+  /** Mensaje del panel fijo en el canal de música. */
+  requestPanelMessageId: string | null;
 };
 
 type Row = {
@@ -36,6 +38,7 @@ type Row = {
   autoplay: number;
   radio_247_name: string | null;
   radio_247_url: string | null;
+  request_panel_message_id: string | null;
 };
 
 const cache = new Map<string, GuildSettings>();
@@ -54,6 +57,7 @@ export function defaultSettings(guildId: string): GuildSettings {
     autoplay: false,
     radio247Name: null,
     radio247Url: null,
+    requestPanelMessageId: null,
   };
 }
 
@@ -76,6 +80,7 @@ export function getGuildSettings(guildId: string): GuildSettings {
         autoplay: row.autoplay === 1,
         radio247Name: row.radio_247_name,
         radio247Url: row.radio_247_url,
+        requestPanelMessageId: row.request_panel_message_id,
       }
     : defaultSettings(guildId);
   cache.set(guildId, settings);
@@ -89,8 +94,8 @@ export function updateGuildSettings(guildId: string, patch: Partial<Omit<GuildSe
       `INSERT INTO guild_settings (
          guild_id, default_volume, stay_247, idle_leave_min, empty_leave_min,
          voteskip, voteskip_percent, voteskip_min_listeners, music_channel_id, autoplay,
-         radio_247_name, radio_247_url, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         radio_247_name, radio_247_url, request_panel_message_id, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(guild_id) DO UPDATE SET
          default_volume = excluded.default_volume,
          stay_247 = excluded.stay_247,
@@ -103,6 +108,7 @@ export function updateGuildSettings(guildId: string, patch: Partial<Omit<GuildSe
          autoplay = excluded.autoplay,
          radio_247_name = excluded.radio_247_name,
          radio_247_url = excluded.radio_247_url,
+         request_panel_message_id = excluded.request_panel_message_id,
          updated_at = excluded.updated_at`,
     )
     .run(
@@ -118,10 +124,19 @@ export function updateGuildSettings(guildId: string, patch: Partial<Omit<GuildSe
       next.autoplay ? 1 : 0,
       next.radio247Name,
       next.radio247Url,
+      next.requestPanelMessageId,
       Date.now(),
     );
   cache.set(guildId, next);
   return next;
+}
+
+/** Servidores con canal de música configurado con `/config canal`. */
+export function listMusicChannelGuilds(): string[] {
+  const rows = getDb()
+    .prepare("SELECT guild_id FROM guild_settings WHERE music_channel_id IS NOT NULL")
+    .all() as unknown as { guild_id: string }[];
+  return rows.map((row) => row.guild_id);
 }
 
 /* Valores efectivos (configuración del servidor o, si no hay, la global del .env). */

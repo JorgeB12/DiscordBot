@@ -18,7 +18,6 @@ import {
   type StringSelectMenuInteraction,
   type VoiceState,
 } from "discord.js";
-import { getGuildSettings } from "../db/guildSettings.js";
 import { deleteSession, loadSessions } from "../db/sessions.js";
 import { configCommand, handleConfig } from "./configCommand.js";
 import { can, denialMessage, type Action } from "./permissions.js";
@@ -45,6 +44,7 @@ import {
   type MusicReply,
 } from "./playback.js";
 import { RADIO_SELECT, handleRadio, handleRadioSelect, radioCommand } from "./radio.js";
+import { CONFIRM_MS, deleteRequest, flash, isRequestChannel } from "./requestChannel.js";
 import {
   errorEmbed,
   helpEmbed,
@@ -58,7 +58,7 @@ import {
   searchResolvedEmbed,
   stalePanelEmbed,
 } from "./embeds.js";
-import { parseIntent } from "./intent.js";
+import { classifyRequest, parseIntent } from "./intent.js";
 import type { LoopMode } from "../audio/types.js";
 
 const SEARCH_TTL_MS = 60_000;
@@ -269,6 +269,10 @@ async function handleSlash(interaction: ChatInputCommandInteraction): Promise<vo
   }
 
   if (name === "sonando") {
+    if (isRequestChannel(interaction.guild.id, interaction.channelId)) {
+      await interaction.reply({ content: "El panel fijo de este canal ya muestra lo que suena.", flags: MessageFlags.Ephemeral });
+      return;
+    }
     if (!session?.current) {
       await interaction.reply({ content: "No hay nada sonando. Pon algo con `/play`.", flags: MessageFlags.Ephemeral });
       return;
@@ -318,6 +322,9 @@ async function handleSlash(interaction: ChatInputCommandInteraction): Promise<vo
   }
   const embed = typeof control.message === "string" ? okEmbed(control.message) : control.message;
   await interaction.reply({ embeds: [embed] });
+  if (isRequestChannel(interaction.guild.id, interaction.channelId)) {
+    setTimeout(() => void interaction.deleteReply().catch(() => undefined), CONFIRM_MS).unref();
+  }
 }
 
 /* ────────────────────────────────── Botones ────────────────────────────────── */
@@ -419,7 +426,7 @@ async function handleButton(interaction: ButtonInteraction): Promise<void> {
   // sobrevivió, lo retiramos para que solo quede uno activo. Si el panel se
   // acaba de reubicar, el mensaje ya no existe y la edición falla sin más.
   const payload =
-    session.panelMessageId === interaction.message.id
+    session.isLivePanel(interaction.message.id)
       ? playerPanel(session)
       : { embeds: [stalePanelEmbed()], components: [] };
   await interaction.editReply(payload).catch(() => undefined);
@@ -484,6 +491,11 @@ export async function handleMessage(message: Message): Promise<void> {
   seenMessages.add(message.id);
   setTimeout(() => seenMessages.delete(message.id), 60_000).unref();
 
+  if (isRequestChannel(message.guildId, message.channel.id)) {
+    await handleRequestMessage(message);
+    return;
+  }
+
   const utterance = commandText(message);
   if (utterance === null) return;
 
@@ -511,6 +523,62 @@ export async function handleMessage(message: Message): Promise<void> {
     await message.reply(reply);
   } else if (reply) {
     await deliver(reply, (payload) => message.reply(payload));
+  }
+}
+
+/* ─────────────────── Canal de pedidos: cada mensaje es una canción ─────────────────── */
+
+async function handleRequestMessage(message: Message<true>): Promise<void> {
+  const channel = message.channel;
+  const member = message.member!;
+  const raw = message.content.trim();
+  deleteRequest(message);
+  if (!raw) return;
+
+  // "@Bemol pon X" y "Bemol pon X" también valen aquí: quitamos el prefijo.
+  let text = raw.replace(new RegExp(`^\\s*<@!?${message.client.user.id}>[\\s,.:;!?\\-]*`), "").trim();
+  if (matchesWakeWord(text)) text = stripWakeWord(text);
+  if (!text) return;
+
+  const request = classifyRequest(text);
+  if (request.kind === "song") {
+    const reply = await playFor(member, request.query, channel);
+    await deliver(reply, (payload) => channel.send({ allowedMentions: { parse: [] }, ...payload }));
+    return;
+  }
+  const intent = request.intent;
+
+  switch (intent.type) {
+    case "nowplaying":
+      await flash(channel, { embeds: [infoEmbed("El panel fijo de este canal ya muestra lo que suena.")] });
+      return;
+    case "help":
+      await flash(channel, { embeds: [helpEmbed(config.wakeWord)] }, 45_000);
+      return;
+    case "search": {
+      const reply = await searchFor(member, intent.query);
+      const sent = await flash(channel, { embeds: reply.embeds, components: reply.components ?? [] }, SEARCH_TTL_MS);
+      if (sent) await reply.onSent?.(sent);
+      return;
+    }
+    case "join": {
+      const voice = member.voice.channel;
+      if (!voice) {
+        await flash(channel, { embeds: [errorEmbed("Métete a un canal de voz y te acompaño.")] });
+        return;
+      }
+      await joinChannel(voice, channel);
+      await flash(channel, { embeds: [okEmbed(`Estoy en **${voice.name}**. Escribe una canción.`)] });
+      return;
+    }
+    default: {
+      const reply = await dispatchIntent(member, intent, channel);
+      if (!reply) return;
+      // La cola se queda un rato para poder leerla y usar sus botones.
+      const ms = intent.type === "queue" ? 45_000 : CONFIRM_MS;
+      const payload = typeof reply === "string" ? { embeds: [infoEmbed(reply)] } : { embeds: reply.embeds, components: reply.components ?? [] };
+      await flash(channel, payload, ms);
+    }
   }
 }
 
@@ -761,11 +829,6 @@ function commandText(message: Message): string | null {
   const url = extractYoutubeUrl(message.content);
   if (url && message.content.replace(url, "").trim() === "") return url;
 
-  const musicChannelId = getGuildSettings(message.guildId!).musicChannelId ?? config.musicChannelId;
-  if (musicChannelId && message.channel.id === musicChannelId) {
-    const intent = parseIntent(message.content);
-    if (intent.type !== "unknown") return message.content;
-  }
-
+  // El canal de música ya se gestiona antes, en handleRequestMessage.
   return null;
 }

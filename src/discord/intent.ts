@@ -150,3 +150,22 @@ function foldedCommand(value: string): string {
     .replace(/\p{Diacritic}/gu, "")
     .toLowerCase();
 }
+
+/** Órdenes que empiezan igual que títulos reales ("Sigue así", "Adiós amor", "Ven conmigo"). */
+const LOOSE_INTENTS = new Set<Intent["type"]>(["join", "leave", "resume"]);
+
+export type RequestKind = { kind: "song"; query: string } | { kind: "command"; intent: Intent };
+
+/**
+ * En el canal de música todo es una canción salvo las órdenes claras. Las que
+ * empiezan igual que un título solo cuentan como orden si vienen solas: «sigue»
+ * reanuda, pero «Sigue así» es una canción.
+ */
+export function classifyRequest(text: string): RequestKind {
+  const intent = parseIntent(text);
+  if (intent.type === "play") return { kind: "song", query: intent.query };
+  if (intent.type === "unknown") return { kind: "song", query: text.trim() };
+  const multiWord = text.trim().split(/\s+/).length > 1;
+  if (LOOSE_INTENTS.has(intent.type) && multiWord) return { kind: "song", query: text.trim() };
+  return { kind: "command", intent };
+}

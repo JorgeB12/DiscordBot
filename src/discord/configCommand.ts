@@ -7,9 +7,11 @@ import {
   SlashCommandBuilder,
   type ChatInputCommandInteraction,
 } from "discord.js";
+import { getVoiceSession } from "../audio/registry.js";
 import { config } from "../config.js";
 import { addDj, clearDjs, getDjs, getGuildSettings, removeDj, updateGuildSettings, type GuildSettings } from "../db/guildSettings.js";
 import { BEMOL_COLOR } from "./embeds.js";
+import { ensureRequestHeader, missingPermissions, removeRequestHeader, requestChannelIdOf } from "./requestChannel.js";
 
 /**
  * `/config`: configuración de Bemol por servidor. Solo para quien pueda
@@ -80,9 +82,9 @@ export const configCommand = new SlashCommandBuilder()
   .addSubcommand((sub) =>
     sub
       .setName("canal")
-      .setDescription("Canal de texto donde publicar el panel si no hay otro")
+      .setDescription("Canal de música: cada mensaje es una canción y el panel queda fijo")
       .addChannelOption((option) =>
-        option.setName("canal").setDescription("Sin canal = el chat desde el que se pide la música").addChannelTypes(ChannelType.GuildText),
+        option.setName("canal").setDescription("Déjalo vacío para quitar el canal de música").addChannelTypes(ChannelType.GuildText),
       ),
   )
   .addSubcommand((sub) =>
@@ -162,10 +164,8 @@ export async function handleConfig(interaction: ChatInputCommandInteraction): Pr
       break;
     }
     case "canal": {
-      const channel = interaction.options.getChannel("canal");
-      updateGuildSettings(guild.id, { musicChannelId: channel?.id ?? null });
-      note = channel ? `Canal de música: <#${channel.id}>.` : "Sin canal fijo: el panel va al chat desde el que se pide la música.";
-      break;
+      await handleMusicChannel(interaction);
+      return;
     }
     case "autoplay": {
       const on = interaction.options.getBoolean("activar", true);
@@ -175,6 +175,7 @@ export async function handleConfig(interaction: ChatInputCommandInteraction): Pr
     }
     case "reiniciar": {
       clearDjs(guild.id);
+      await removeRequestHeader(guild);
       updateGuildSettings(guild.id, {
         defaultVolume: null,
         stay247: false,
@@ -199,6 +200,49 @@ export async function handleConfig(interaction: ChatInputCommandInteraction): Pr
   await interaction.reply({ content: `✅ ${note}`, embeds: [configEmbed(guild.id)], flags: MessageFlags.Ephemeral });
 }
 
+async function handleMusicChannel(interaction: ChatInputCommandInteraction): Promise<void> {
+  const guild = interaction.guild!;
+  const channel = interaction.options.getChannel("canal", false, [ChannelType.GuildText]);
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+  // El panel fijo se queda en el canal anterior si no lo retiramos al cambiar.
+  await removeRequestHeader(guild);
+  updateGuildSettings(guild.id, { musicChannelId: channel?.id ?? null });
+
+  const effective = requestChannelIdOf(guild.id);
+  if (!effective) {
+    await interaction.editReply({
+      content: "✅ Sin canal de música: el panel va al chat desde el que se pide la música.",
+      embeds: [configEmbed(guild.id)],
+    });
+    return;
+  }
+
+  await ensureRequestHeader(guild);
+  await getVoiceSession(guild.id)?.refreshPanel();
+
+  const notes: string[] = [];
+  const target = channel ?? (await guild.channels.fetch(effective).catch(() => null));
+  if (!channel) {
+    notes.push("El `.env` define `MUSIC_CHANNEL_ID`, así que ese canal sigue siendo el de música. Quítalo del `.env` para desactivarlo del todo.");
+  }
+  if (target?.isTextBased() && !target.isDMBased()) {
+    const missing = missingPermissions(target);
+    if (missing.length) {
+      notes.push(`⚠️ Me faltan permisos en ese canal: **${missing.join(", ")}**. Sin «Gestionar mensajes» no puedo borrar los pedidos.`);
+    }
+  }
+  if (!config.messageContentIntent) {
+    notes.push("⚠️ `MESSAGE_CONTENT_INTENT` está desactivado: sin ese intent no puedo leer lo que se escribe en el canal.");
+  }
+  notes.push("El historial que ya tenía el canal se queda; a partir de ahora lo nuevo se borra solo.");
+
+  await interaction.editReply({
+    content: [`✅ Canal de música: <#${effective}>. Escribe ahí el nombre de una canción para probarlo.`, ...notes].join("\n"),
+    embeds: [configEmbed(guild.id)],
+  });
+}
+
 export function configEmbed(guildId: string): EmbedBuilder {
   const settings: GuildSettings = getGuildSettings(guildId);
   const djs = getDjs(guildId);
@@ -220,7 +264,13 @@ export function configEmbed(guildId: string): EmbedBuilder {
         value: settings.voteskip ? `${settings.voteskipPercent}% a partir de ${settings.voteskipMinListeners} oyentes` : "Desactivado",
         inline: true,
       },
-      { name: "💬 Canal de música", value: settings.musicChannelId ? `<#${settings.musicChannelId}>` : "El chat desde el que se pide", inline: true },
+      {
+        name: "🎵 Canal de música",
+        value: requestChannelIdOf(guildId)
+          ? `<#${requestChannelIdOf(guildId)}>${settings.musicChannelId ? "" : " (del .env)"}`
+          : "Ninguno: el panel va al chat desde el que se pide",
+        inline: true,
+      },
       { name: "🔀 Autoplay", value: settings.autoplay ? "Activado" : "Desactivado", inline: true },
       {
         name: "📻 Radio de fondo",
