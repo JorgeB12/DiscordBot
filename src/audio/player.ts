@@ -24,7 +24,7 @@ import {
 import { deleteSession, saveSession, type SessionSnapshot } from "../db/sessions.js";
 import { getMusicTextChannel } from "../discord/channels.js";
 import { isDj, listeners } from "../discord/permissions.js";
-import { farewellEmbed, panelMovedEmbed, playerPanel } from "../discord/embeds.js";
+import { errorEmbed, farewellEmbed, panelMovedEmbed, playerPanel } from "../discord/embeds.js";
 import { musicEmoji, setVoiceStatus, statusText } from "../discord/voiceStatus.js";
 import { isRequestChannel, requestChannelIdOf, setRequestHeaderIdle, updateRequestHeader } from "../discord/requestChannel.js";
 import {
@@ -61,6 +61,11 @@ const FALLBACK_MARK = "24/7";
 const FALLBACK_RETRY_MS = 30_000;
 
 const PANEL_REFRESH_MS = 12_000;
+
+/** Una canción que termina antes de esto sin que nadie la saltara cuenta como fallo (YouTube no la entregó). */
+const FAILED_TRACK_MS = 3_000;
+/** Tras tantos fallos seguidos paramos y avisamos, en vez de recorrer la cola sin que suene nada. */
+const MAX_CONSECUTIVE_FAILURES = 3;
 const ADOPTION_GRACE_MS = 10_000;
 
 export class GuildPlayer {
@@ -87,6 +92,8 @@ export class GuildPlayer {
   private skipVotes = new Set<string>();
   /** Cuándo arrancó por última vez la emisora de fondo (para no reintentarla en bucle). */
   private lastFallbackAt = 0;
+  /** Canciones seguidas que terminaron casi al instante sin que nadie las saltara. */
+  private consecutiveFailures = 0;
 
   current: Song | null = null;
   readonly queue: Song[] = [];
@@ -140,7 +147,7 @@ export class GuildPlayer {
         console.warn(`[audio] reproductor en ${newState.status} (${oldState.status} -> ${newState.status})`);
       }
       if (oldState.status !== AudioPlayerStatus.Idle && newState.status === AudioPlayerStatus.Idle) {
-        void this.onTrackEnd();
+        void this.onTrackEnd(oldState.resource.playbackDuration);
       }
     });
   }
@@ -640,7 +647,7 @@ export class GuildPlayer {
     }
   }
 
-  private async onTrackEnd(): Promise<void> {
+  private async onTrackEnd(playedMs: number): Promise<void> {
     if (this.destroyed) return;
 
     const finished = this.current;
@@ -649,6 +656,19 @@ export class GuildPlayer {
 
     const wasSkip = this.skipRequested;
     this.skipRequested = false;
+
+    // Si YouTube no entrega el audio, la canción "termina" al instante y pasaríamos
+    // por toda la cola sin que suene nada. Tras varios fallos seguidos, paramos y avisamos.
+    if (finished && !wasSkip && playedMs < FAILED_TRACK_MS) {
+      this.consecutiveFailures += 1;
+      console.warn(`[music] no sonó ${finished.title} (${this.consecutiveFailures}/${MAX_CONSECUTIVE_FAILURES} fallos seguidos)`);
+      if (this.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+        await this.stopAfterFailures();
+        return;
+      }
+    } else if (playedMs >= FAILED_TRACK_MS) {
+      this.consecutiveFailures = 0;
+    }
 
     if (finished && !wasSkip && this.loopMode === "track") {
       this.queue.unshift(finished);
@@ -662,6 +682,35 @@ export class GuildPlayer {
 
     this.current = null;
     await this.playNext();
+  }
+
+  /**
+   * Para la música tras varios fallos seguidos y lo explica en el canal de texto.
+   * El reproductor ya está en reposo, así que no pasamos por stop(): sus banderas
+   * (skipRequested/stopRequested) quedarían puestas para la siguiente canción.
+   */
+  private async stopAfterFailures(): Promise<void> {
+    const failures = this.consecutiveFailures;
+    this.consecutiveFailures = 0;
+    console.warn(`[music] ${failures} canciones seguidas sin sonar: paro la música`);
+    this.queue.length = 0;
+    this.current = null;
+    this.stopPanelLoop();
+    this.armIdle();
+    void this.syncVoiceStatus();
+    await this.refreshPanel();
+    const channel = await getMusicTextChannel(this.guild, this.textChannel).catch(() => null);
+    if (!channel?.isTextBased()) return;
+    await channel
+      .send({
+        embeds: [
+          errorEmbed(
+            `No pude reproducir ${failures} canciones seguidas, así que paré la música y vacié la cola. ` +
+              "Probablemente YouTube está fallando. Intenta de nuevo en un rato.",
+          ),
+        ],
+      })
+      .catch(() => undefined);
   }
 
   private async playNext(): Promise<void> {
