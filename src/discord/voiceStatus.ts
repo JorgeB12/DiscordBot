@@ -1,8 +1,6 @@
-import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { Client } from "discord.js";
-import { ensureFfmpegOnPath } from "../audio/ffmpeg.js";
 import type { Song } from "../audio/musicPlayer.js";
 
 /**
@@ -13,18 +11,7 @@ import type { Song } from "../audio/musicPlayer.js";
  * permiso "Establecer estado del canal de voz" (o Gestionar canales).
  */
 
-/** Emoji original (el que se ve en el portal de desarrolladores). */
-const SOURCE_EMOJI_NAME = "bemol_nota";
-/**
- * Versión para el estado: Discord pinta el emoji más grande que el texto y
- * alineado arriba, así que queda por encima de las letras. Esta copia lleva el
- * dibujo algo más pequeño y desplazado hacia abajo dentro del lienzo para que
- * quede centrado con el texto.
- */
-const EMOJI_NAME = "bemol_estado";
-const CANVAS = 128;
-const GLYPH = 92;
-const OFFSET_Y = 36;
+const EMOJI_NAME = "bemol_nota";
 const EMOJI_FILE = path.join(process.cwd(), "assets", "bemol-nota.png");
 const FALLBACK_EMOJI = "🎵";
 const MAX_STATUS = 500;
@@ -51,46 +38,12 @@ async function ensureApplicationEmoji(client: Client): Promise<string> {
   const existing = listed.items?.find((emoji) => emoji.name === EMOJI_NAME);
   if (existing) return `<:${EMOJI_NAME}:${existing.id}>`;
 
-  // Partimos del emoji que ya tiene la app (si lo cambiaste en el portal, se respeta); si no, del PNG del repo.
-  const source = listed.items?.find((emoji) => emoji.name === SOURCE_EMOJI_NAME);
-  let original: Buffer = readFileSync(EMOJI_FILE);
-  if (source) {
-    try {
-      const response = await fetch(`https://cdn.discordapp.com/emojis/${source.id}.png?size=${CANVAS}`);
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      original = Buffer.from(await response.arrayBuffer());
-    } catch (error) {
-      console.warn("[voice-status] no pude descargar el emoji original, uso el del repo:", errorMessage(error));
-    }
-  }
-
-  const png = await lowerGlyph(original);
-  const image = `data:image/png;base64,${png.toString("base64")}`;
+  const image = `data:image/png;base64,${readFileSync(EMOJI_FILE).toString("base64")}`;
   const created = (await client.rest.post(`/applications/${appId}/emojis`, {
     body: { name: EMOJI_NAME, image },
   })) as { id: string };
   console.log(`[voice-status] emoji ${EMOJI_NAME} creado (${created.id})`);
   return `<:${EMOJI_NAME}:${created.id}>`;
-}
-
-/** Reduce el dibujo y lo baja dentro de un lienzo transparente de CANVAS×CANVAS. */
-function lowerGlyph(input: Buffer): Promise<Buffer> {
-  const ffmpeg = ensureFfmpegOnPath() ?? "ffmpeg";
-  const x = Math.round((CANVAS - GLYPH) / 2);
-  const filter = `format=rgba,scale=${GLYPH}:${GLYPH}:flags=lanczos,pad=${CANVAS}:${CANVAS}:${x}:${OFFSET_Y}:color=0x00000000`;
-  return new Promise((resolve, reject) => {
-    const proc = spawn(ffmpeg, ["-v", "error", "-i", "pipe:0", "-vf", filter, "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "pipe:1"]);
-    const chunks: Buffer[] = [];
-    let stderr = "";
-    proc.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
-    proc.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
-    proc.on("error", reject);
-    proc.on("close", (code) => {
-      if (code === 0 && chunks.length) resolve(Buffer.concat(chunks));
-      else reject(new Error(`ffmpeg salió con ${code}: ${stderr.trim()}`));
-    });
-    proc.stdin.end(input);
-  });
 }
 
 /** Texto del estado: "Título - Artista", limpio de coletillas tipo "(Official Audio)". */
