@@ -83,7 +83,11 @@ export function autoplaySeeds(history: PlayHistory, max = 2): Song[] {
     artists.add(artist);
     if (seeds.length >= max) break;
   }
-  return seeds;
+  if (seeds.length) return seeds;
+  // Todo lo reciente se saltó enseguida: mejor algo parecido a lo último que pidió alguien que quedarse en silencio.
+  const usable = history.recent(30).filter((entry) => youtubeId(entry.song));
+  const fallback = usable.find((entry) => !entry.autoplay) ?? usable[0];
+  return fallback ? [fallback.song] : [];
 }
 
 export type MixFetcher = (videoId: string) => Promise<AutoplayCandidate[]>;

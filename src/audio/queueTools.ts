@@ -73,11 +73,24 @@ export function coreTitle(song: Pick<Song, "title" | "author">): string {
   return normalizeTitle(song.title);
 }
 
+/** "SZA - Cry Baby (Lyrics)" → "sza|crybaby"; null si el título no trae el artista. */
+function namedInTitle(title: string): string | null {
+  const dash = title.match(/^\s*([^-–—]{2,60}?)\s+[-–—]\s+(.+)$/);
+  if (!dash) return null;
+  const artist = compactName(normalizeArtist(dash[1]!));
+  const name = compactName(normalizeTitle(dash[2]!));
+  return artist && name.length >= 3 ? `${artist}|${name}` : null;
+}
+
 /** Misma canción: misma clave, o mismo título limpio del mismo artista (otra subida del mismo tema). */
 export function isSameSong(a: SongLike, b: SongLike): boolean {
   if (songKey(a) === songKey(b)) return true;
-  const titleA = coreTitle(a);
-  if (titleA.length < 3 || titleA !== coreTitle(b)) return false;
+  // "Artista - Tema" en los dos títulos: son la misma aunque las suban canales distintos (letras, fans...).
+  const namedA = namedInTitle(a.title);
+  if (namedA && namedA === namedInTitle(b.title)) return true;
+  // Sin espacios: "Crybaby" y "Cry Baby" son la misma.
+  const titleA = compactName(coreTitle(a));
+  if (titleA.length < 3 || titleA !== compactName(coreTitle(b))) return false;
   const artistA = compactName(primaryArtist(a));
   const artistB = compactName(primaryArtist(b));
   return Boolean(artistA && artistB && (artistA === artistB || artistA.includes(artistB) || artistB.includes(artistA)));

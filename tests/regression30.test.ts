@@ -357,3 +357,19 @@ test("R30 Wrapped: la canción cortada por /stop o al salir se apunta una vez", 
     assert.ok(cutoff > 0 && cutoff < body.indexOf("this.current = null"), name);
   }
 });
+
+test("R30 quiz: distingue un fragmento con audio de uno vacío y no se come los datos", async () => {
+  const { PassThrough } = await import("node:stream");
+  const { hasAudio } = await import("../src/audio/socialQuizClip.js");
+  const good = new PassThrough();
+  setTimeout(() => good.end(Buffer.from("audio")), 5);
+  assert.equal(await hasAudio(good), true);
+  const chunks: Buffer[] = [];
+  for await (const chunk of good) chunks.push(chunk as Buffer);
+  assert.equal(Buffer.concat(chunks).toString(), "audio");
+
+  const empty = new PassThrough();
+  setTimeout(() => empty.end(), 5);
+  assert.equal(await hasAudio(empty), false);
+  assert.equal(await hasAudio(new PassThrough(), 20), false);
+});

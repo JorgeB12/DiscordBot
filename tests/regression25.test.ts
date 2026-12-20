@@ -242,6 +242,31 @@ test("Autoplay: lo que pide la gente va delante y al desactivarlo se quita de la
   assert.equal(player.current?.title, "Auto 1");
 });
 
+test("Misma canción aunque cambien los espacios del título", async () => {
+  const { isSameSong } = await import("../src/audio/queueTools.js");
+  assert.ok(isSameSong(song("aaaaaaaaaaa", "SZA - Crybaby (Official Audio)", "SZA"), song("bbbbbbbbbbb", "SZA - Cry Baby", "Letras")));
+  assert.ok(!isSameSong(song("aaaaaaaaaaa", "SZA - Crybaby (Remix)", "SZA"), song("bbbbbbbbbbb", "SZA - Cry Baby", "Letras")));
+  const { trackParts } = await import("../src/discord/voiceStatus.js");
+  assert.deepEqual(trackParts({ title: "Frank Ocean- Ivy (audio)", author: "Cordilia Woolsey" }), { title: "Ivy", artist: "Frank Ocean" });
+  assert.equal(trackParts({ title: "Jay-Z - Run", author: "x" }).artist, "Jay-Z");
+});
+
+test("Autoplay: saltar enseguida la única canción no lo deja sin saber qué poner", async () => {
+  const { planAutoplay } = await import("../src/audio/smartAutoplay.js");
+  const { PlayHistory } = await import("../src/audio/history.js");
+  const history = new PlayHistory();
+  const only = song("aaaaaaaaaaa", "A - Una", "A");
+  history.record(only, { playedMs: 8_000, skipped: true });
+  const mix = [only, song("bbbbbbbbbbb", "B - Dos", "B"), song("ccccccccccc", "C - Tres", "C")];
+  const picks = await planAutoplay({ history, current: null, queue: [], limit: 3, fetchMix: async () => mix });
+  assert.deepEqual(picks.map((pick) => pick.id), ["bbbbbbbbbbb", "ccccccccccc"]);
+
+  // Cuenta la última vez: si luego se escucha de verdad, deja de estar descartada.
+  assert.equal(history.dislikedKeys().size, 1);
+  history.record(only, { playedMs: 90_000, skipped: true });
+  assert.equal(history.dislikedKeys().size, 0);
+});
+
 test("Autoplay: si alguien pide una canción mientras busca, no la pisa; y Stop lo frena", async () => {
   const { updateGuildSettings } = await import("../src/db/guildSettings.js");
   const playNext = GuildPlayer.prototype["playNext" as keyof typeof GuildPlayer.prototype] as unknown as () => Promise<void>;

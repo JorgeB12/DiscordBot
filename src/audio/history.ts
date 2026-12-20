@@ -77,9 +77,14 @@ export class PlayHistory {
     return new Set(this.recent(limit).map((entry) => songKey(entry.song)));
   }
 
-  /** Canciones que alguien saltó pronto: el autoplay no debe volver a ponerlas. */
+  /** Canciones que se saltaron pronto la última vez que sonaron: el autoplay no debe volver a ponerlas. */
   dislikedKeys(): Set<string> {
-    return new Set(this.entries.filter((entry) => entry.skipped && entry.playedMs < DISLIKE_MS).map((entry) => songKey(entry.song)));
+    const disliked = new Set<string>();
+    for (const entry of this.entries) {
+      if (entry.skipped && entry.playedMs < DISLIKE_MS) disliked.add(songKey(entry.song));
+      else disliked.delete(songKey(entry.song));
+    }
+    return disliked;
   }
 
   /** Artistas de las últimas `limit` canciones, el más reciente primero. */

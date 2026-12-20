@@ -19,6 +19,8 @@ import { directUrlArgs, pipedClipArgs, remoteClipArgs, type ClipOptions } from "
  */
 
 const DIRECT_URL_TIMEOUT_MS = 25_000;
+/** Lo que esperamos al primer trozo de audio antes de dar la fuente por muerta. */
+const FIRST_AUDIO_TIMEOUT_MS = 15_000;
 const FORMAT = "bestaudio[ext=webm][acodec=opus]/bestaudio/best";
 
 type ClipSong = Pick<Song, "url" | "title">;
@@ -55,6 +57,29 @@ function toTrackStream(stdout: NodeJS.ReadableStream, volume: number, kill: () =
   return { resource, destroy: kill };
 }
 
+/** ¿Llega audio de verdad? YouTube a veces responde 403 y ffmpeg se cierra sin sacar nada: la ronda sonaría en silencio. */
+export function hasAudio(stdout: NodeJS.ReadableStream, timeoutMs = FIRST_AUDIO_TIMEOUT_MS): Promise<boolean> {
+  return new Promise((resolve) => {
+    const finish = (ok: boolean) => {
+      clearTimeout(timer);
+      stdout.removeListener("readable", onReadable);
+      stdout.removeListener("end", onEnd);
+      stdout.removeListener("close", onEnd);
+      resolve(ok);
+    };
+    // "readable" también salta al terminar: solo cuenta si hay datos esperando.
+    const onReadable = () => {
+      if ((stdout as import("node:stream").Readable).readableLength > 0) finish(true);
+      else stdout.read();
+    };
+    const onEnd = () => finish(false);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    stdout.on("readable", onReadable);
+    stdout.on("end", onEnd);
+    stdout.on("close", onEnd);
+  });
+}
+
 /** Crea el fragmento; primero salta por red al punto exacto y, si falla, por tubería desde yt-dlp. */
 export async function createQuizClip(song: ClipSong, clip: ClipOptions, volume = 0.8): Promise<TrackStream> {
   ensureFfmpegOnPath();
@@ -68,9 +93,12 @@ export async function createQuizClip(song: ClipSong, clip: ClipOptions, volume =
     ffmpeg.stderr?.on("data", (chunk: Buffer) => console.warn("[quiz:ffmpeg]", chunk.toString().trim().slice(0, 300)));
     ffmpeg.on("error", (error) => console.warn("[quiz:ffmpeg]", error.message));
     if (!ffmpeg.stdout) throw new Error("No pude iniciar ffmpeg para el quiz.");
-    return toTrackStream(ffmpeg.stdout, volume, () => {
+    const kill = () => {
       if (!ffmpeg.killed) ffmpeg.kill("SIGKILL");
-    });
+    };
+    if (await hasAudio(ffmpeg.stdout)) return toTrackStream(ffmpeg.stdout, volume, kill);
+    kill();
+    console.warn(`[quiz] la URL directa no dio audio para ${song.title}: pruebo por tubería`);
   }
 
   const args = [song.url, "-o", "-", "-f", FORMAT, "-q", "--no-warnings", "--no-playlist", "--no-check-certificates", "--js-runtimes", "node"];
@@ -83,10 +111,15 @@ export async function createQuizClip(song: ClipSong, clip: ClipOptions, volume =
   ffmpeg.stdin.on("error", () => undefined);
   ytdlp.stdout.on("error", () => undefined);
   ffmpeg.on("error", (error) => console.warn("[quiz:ffmpeg]", error.message));
-  return toTrackStream(ffmpeg.stdout, volume, () => {
+  const kill = () => {
     if (!ytdlp.killed) ytdlp.kill("SIGKILL");
     if (!ffmpeg.killed) ffmpeg.kill("SIGKILL");
-  });
+  };
+  if (!(await hasAudio(ffmpeg.stdout))) {
+    kill();
+    throw new Error("YouTube no entregó el audio del fragmento.");
+  }
+  return toTrackStream(ffmpeg.stdout, volume, kill);
 }
 
 /**

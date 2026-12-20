@@ -68,7 +68,7 @@ export function trackParts(song: Pick<Song, "title" | "author"> & { kind?: Song[
   const bar = title.lastIndexOf("|");
   if (bar > 0 && title.slice(bar + 1).trim().toLowerCase() === channel.toLowerCase()) title = title.slice(0, bar).trim();
 
-  const split = title.match(/^(.{1,60}?)\s+[-–—]\s+(.+)$/);
+  const split = title.match(/^(.{1,60}?)\s*[-–—]\s+(.+)$/);
   if (split && !VERSION_SUFFIX.test(split[2]!.trim())) return { title: split[2]!.trim(), artist: split[1]!.trim() };
   return { title, artist: channel };
 }
