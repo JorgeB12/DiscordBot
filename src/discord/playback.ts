@@ -154,7 +154,7 @@ function replyFor(player: GuildPlayer, songs: Song[], started: boolean, label?: 
   // Canal de pedidos: confirmación breve que se borra sola; el panel fijo ya enseña lo demás.
   if (player.inRequestChannel) {
     return transientIf(true, {
-      embeds: [requestConfirmEmbed({ songs, started, label, pendingCount, position: player.queue.length })],
+      embeds: [requestConfirmEmbed({ songs, started, label, pendingCount, position: player.queue.indexOf(songs[0]!) + 1 || player.queue.length })],
     });
   }
   if (songs.length > 1 || pendingCount > 0) {
@@ -169,7 +169,7 @@ function replyFor(player: GuildPlayer, songs: Song[], started: boolean, label?: 
     // La propia respuesta se convierte en el panel: un solo mensaje, sin duplicados.
     return { ...playerPanel(player), onSent: (sent) => player.adoptPanel(sent) };
   }
-  return { embeds: [queuedEmbed(song, player.queue.length, player)] };
+  return { embeds: [queuedEmbed(song, player.queue.indexOf(song) + 1 || player.queue.length, player)] };
 }
 
 /** Si `on`, la respuesta se borra sola tras publicarse (canal de música). */

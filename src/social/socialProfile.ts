@@ -1,6 +1,6 @@
 import { listFavorites, type LibrarySong } from "../db/library.js";
 import { deleteProfileRow, getProfile, quizScoreOf, upsertProfile, type MusicProfile } from "../db/socialStore.js";
-import { jaccard, normalizeArtist, songKey, stripAccents } from "./socialText.js";
+import { jaccard, normalizeArtist, songArtist, songKey, stripAccents } from "./socialText.js";
 import { topArtistsOf } from "./socialWrapped.js";
 
 /** Perfiles musicales: bio, géneros, canción insignia y, si se quiere, estadísticas de Wrapped. */
@@ -83,7 +83,10 @@ export type Compatibility = {
 
 function artistsOf(userId: string, favorites: LibrarySong[], useStats: boolean): Map<string, string> {
   const names = new Map<string, string>();
-  for (const song of favorites) names.set(normalizeArtist(song.author), song.author.replace(/\s*-\s*Topic$/i, ""));
+  for (const song of favorites) {
+    const artist = songArtist(song);
+    names.set(normalizeArtist(artist), artist);
+  }
   if (useStats) for (const name of topArtistsOf(userId, 15)) names.set(normalizeArtist(name), name);
   names.delete("");
   return names;

@@ -56,7 +56,7 @@ export function statusText(song: Song, paused: boolean): string {
 const VERSION_SUFFIX = /^((\d{4}\s+)?remaster|live\b|en vivo\b|ac[uú]stic|acoustic|remix\b|radio edit|single version)/i;
 
 /** Separa canción y artista de un título de YouTube. Si no tiene guion, el artista es el canal. */
-export function trackParts(song: Song): { title: string; artist: string } {
+export function trackParts(song: Pick<Song, "title" | "author"> & { kind?: Song["kind"] }): { title: string; artist: string } {
   if (song.kind === "stream") return { title: song.title, artist: song.author };
   let title = song.title
     .replace(/[([【][^)\]】]*(official|oficial|audio|video|lyric|letra|visuali[sz]er|hd|hq|4k|remaster)[^)\]】]*[)\]】]/gi, "")

@@ -42,7 +42,7 @@ import {
 } from "./socialParty.js";
 import { compatibility, deleteProfile, updateProfile, viewProfile } from "./socialProfile.js";
 import { abortQuiz, handleQuizButton, quizBusy, startQuiz, stopQuiz } from "./socialQuizRunner.js";
-import { escapeMarkdown } from "./socialText.js";
+import { count, escapeMarkdown } from "./socialText.js";
 import {
   WRAPPED,
   deleteWrapped,
@@ -281,7 +281,7 @@ export function wrappedEmbedFor(userId: string, name: string, period: WrappedPer
   return out
     .setDescription(
       `**${summary.personality}**\n` +
-        `${summary.plays} escuchas · ${formatDurationWords(summary.listenedMs)} · ${summary.distinctSongs} canciones · ${summary.distinctArtists} artistas`,
+        `${count(summary.plays, "escucha", "escuchas")} · ${formatDurationWords(summary.listenedMs)} · ${count(summary.distinctSongs, "canción", "canciones")} · ${count(summary.distinctArtists, "artista", "artistas")}`,
     )
     .addFields(
       { name: "Canciones", value: songs || "—", inline: true },
@@ -291,7 +291,7 @@ export function wrappedEmbedFor(userId: string, name: string, period: WrappedPer
         value:
           `Hora favorita: ${summary.topHour === null ? "—" : `${summary.topHour}:00`} · ` +
           `día: ${summary.topWeekday === null ? "—" : weekdayName(summary.topWeekday)} · ` +
-          `racha: ${summary.longestStreakDays} día(s)`,
+          `racha: ${count(summary.longestStreakDays, "día", "días")}`,
       },
     );
 }
@@ -332,7 +332,7 @@ async function handleWrapped(interaction: ChatInputCommandInteraction, member: G
   if (sub === "exportar") {
     const data = exportWrapped(member.id);
     const file = new AttachmentBuilder(Buffer.from(JSON.stringify(data, null, 2), "utf8"), { name: "bemol-wrapped.json" });
-    await interaction.reply({ content: `Todo lo que guardo de tu Wrapped (${data.plays.length} escuchas).`, files: [file], flags: EPHEMERAL });
+    await interaction.reply({ content: `Todo lo que guardo de tu Wrapped (${count(data.plays.length, "escucha", "escuchas")}).`, files: [file], flags: EPHEMERAL });
     return;
   }
   // ver: solo el propio Wrapped; público únicamente si su dueño lo pide.
@@ -468,7 +468,7 @@ export function partySummaryEmbed(summary: PartyEndSummary): EmbedBuilder {
   return new EmbedBuilder()
     .setColor(BEMOL_COLOR)
     .setTitle("🎉 Fin de la fiesta")
-    .setDescription(`${summary.songsPlayed} canciones en ${formatDurationWords(summary.durationMs)}.${djs ? `\n\n${djs}` : ""}${fav}`);
+    .setDescription(`${count(summary.songsPlayed, "canción", "canciones")} en ${formatDurationWords(summary.durationMs)}.${djs ? `\n\n${djs}` : ""}${fav}`);
 }
 
 function ruleOptions(interaction: ChatInputCommandInteraction): Partial<PartySettings> {
@@ -638,8 +638,8 @@ async function handleQuiz(interaction: ChatInputCommandInteraction, member: Guil
 
 function deletionText(result: ReturnType<typeof deleteAllSocialData>): string {
   return (
-    `🗑️ Borrado: perfil ${result.profile ? "sí" : "no había"}, ${result.plays} escuchas de Wrapped, ` +
-    `${result.quizScores} puntuaciones de quiz y ${result.blendInvites} invitaciones de Blend. Tus playlists y favoritas siguen intactas.`
+    `🗑️ Borrado: perfil ${result.profile ? "sí" : "no había"}, ${count(result.plays, "escucha", "escuchas")} de Wrapped, ` +
+    `${count(result.quizScores, "puntuación", "puntuaciones")} de quiz y ${count(result.blendInvites, "invitación", "invitaciones")} de Blend. Tus playlists y favoritas siguen intactas.`
   );
 }
 

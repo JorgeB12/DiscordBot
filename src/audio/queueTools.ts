@@ -101,6 +101,18 @@ export function splitDuplicates<T extends SongLike>(songs: readonly T[], current
   return { fresh, duplicates };
 }
 
+/** ¿La puso el autoplay (y no una persona ni la radio 24/7)? */
+export function isAutoplaySong(song: Pick<Song, "requestedBy">): boolean {
+  return !song.requestedBy.id && song.requestedBy.name === "Autoplay";
+}
+
+/** Encola lo que pide la gente por delante de lo que el autoplay dejó al final de la cola. */
+export function pushRequested(queue: Song[], songs: Song[]): void {
+  let at = queue.length;
+  while (at > 0 && isAutoplaySong(queue[at - 1]!)) at--;
+  queue.splice(at, 0, ...songs);
+}
+
 /** Mueve en sitio de la posición `from` a `to` (base 1). Devuelve la canción movida o null si no es válido. */
 export function moveInQueue<T>(queue: T[], from: number, to: number): T | null {
   if (!Number.isInteger(from) || !Number.isInteger(to)) return null;

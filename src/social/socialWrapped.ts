@@ -9,7 +9,7 @@ import {
   wrappedOptInSince,
   type PlayRecord,
 } from "../db/socialStore.js";
-import { displayArtist, normalizeArtist } from "./socialText.js";
+import { normalizeArtist, songArtist } from "./socialText.js";
 
 /**
  * Wrapped: resumen de lo que has escuchado. Solo se registra a quien lo activa
@@ -154,8 +154,9 @@ export function buildWrapped(plays: PlayRecord[], label: string, top = 5): Wrapp
     const song = songs.get(play.songId) ?? { title: play.title, author: play.author, url: play.url, plays: 0 };
     song.plays++;
     songs.set(play.songId, song);
-    const key = normalizeArtist(play.author) || play.author;
-    const artist = artists.get(key) ?? { name: displayArtist(play.author), plays: 0, listenedMs: 0 };
+    const artistName = songArtist(play);
+    const key = normalizeArtist(artistName) || artistName;
+    const artist = artists.get(key) ?? { name: artistName, plays: 0, listenedMs: 0 };
     artist.plays++;
     artist.listenedMs += play.listenedMs;
     artists.set(key, artist);

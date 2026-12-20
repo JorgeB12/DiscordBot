@@ -1,3 +1,5 @@
+import { trackParts } from "../discord/voiceStatus.js";
+
 /** Utilidades compartidas por las funciones sociales: normalizar títulos, comparar textos y azar reproducible. */
 
 export type Rng = () => number;
@@ -57,11 +59,21 @@ export function displayArtist(author: string): string {
   return author.replace(/\s*-\s*Topic$/i, "").replace(/VEVO$/i, "").trim() || author;
 }
 
+/** Artista de la canción: el del título ("SZA - Good Days") y, si no lo trae, el canal que la subió. */
+export function songArtist(song: { title: string; author: string }): string {
+  return displayArtist(trackParts(song).artist);
+}
+
+/** "1 canción", "3 canciones". */
+export function count(amount: number, one: string, many: string): string {
+  return `${amount} ${amount === 1 ? one : many}`;
+}
+
 /** Clave para detectar la misma canción subida con distintos ids. */
 export function songKey(song: { title: string; author: string }): string {
   // "Artista - Título" en el propio título: nos quedamos con el título.
   const raw = song.title.includes(" - ") ? song.title.split(" - ").slice(1).join(" - ") : song.title;
-  return `${normalizeTitle(raw) || normalizeTitle(song.title)}|${normalizeArtist(song.author)}`;
+  return `${normalizeTitle(raw) || normalizeTitle(song.title)}|${normalizeArtist(songArtist(song))}`;
 }
 
 export function levenshtein(a: string, b: string): number {

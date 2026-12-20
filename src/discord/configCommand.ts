@@ -170,7 +170,10 @@ export async function handleConfig(interaction: ChatInputCommandInteraction): Pr
     case "autoplay": {
       const on = interaction.options.getBoolean("activar", true);
       updateGuildSettings(guild.id, { autoplay: on });
-      note = on ? "Autoplay activado: cuando se acabe la cola sigo con canciones parecidas." : "Autoplay desactivado.";
+      const dropped = on ? 0 : (getVoiceSession(guild.id)?.dropAutoplay() ?? 0);
+      note = on
+        ? "Autoplay activado: cuando se acabe la cola sigo con canciones parecidas."
+        : `Autoplay desactivado.${dropped ? ` Quité de la cola ${dropped === 1 ? "la canción que había elegido" : `las ${dropped} canciones que había elegido`}.` : ""}`;
       break;
     }
     case "reiniciar": {
@@ -189,6 +192,7 @@ export async function handleConfig(interaction: ChatInputCommandInteraction): Pr
         radio247Name: null,
         radio247Url: null,
       });
+      getVoiceSession(guild.id)?.dropAutoplay();
       note = "Configuración restablecida.";
       break;
     }

@@ -357,7 +357,7 @@ async function handleButton(interaction: ButtonInteraction): Promise<void> {
 
   if (interaction.customId === CONTROL_IDS.add) {
     if (!member.voice.channel) {
-      await interaction.reply({ content: "Métete a un canal de voz y vuelve a pulsar **➕ Añadir**.", flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: "Métete a un canal de voz y vuelve a pulsar **Añadir**.", flags: MessageFlags.Ephemeral });
       return;
     }
     if (session && !inBotChannel(member, session)) {

@@ -19,7 +19,7 @@ import { can, isDj } from "../discord/permissions.js";
 import { BEMOL_COLOR, ERROR_COLOR, OK_COLOR } from "../discord/embeds.js";
 import { SOCIAL_IDS } from "./socialCommands.js";
 import { QUIZ, QuizGame, buildQuizPool, getQuiz, registerQuiz, unregisterQuiz, type RoundResult } from "./socialQuiz.js";
-import { displayArtist, escapeMarkdown } from "./socialText.js";
+import { count, escapeMarkdown, songArtist } from "./socialText.js";
 
 /* ───────────────────────────── Audio ───────────────────────────── */
 
@@ -340,7 +340,7 @@ function lobbyEmbed(lobby: Lobby, rounds?: number, clipMs?: number, closed = fal
       ].join("\n"),
     )
     .addFields({ name: `Jugadores (${lobby.joined.size})`, value: players.slice(0, 1024) || "—" });
-  if (rounds) embed.setFooter({ text: `${rounds} rondas${clipMs ? ` · fragmentos de ${clipMs / 1000} s` : ""}` });
+  if (rounds) embed.setFooter({ text: `${count(rounds, "ronda", "rondas")}${clipMs ? ` · fragmentos de ${clipMs / 1000} s` : ""}` });
   return embed;
 }
 
@@ -383,7 +383,7 @@ function roundEmbed(game: QuizGame, silent: boolean): EmbedBuilder {
         ? "⚠️ No pude cargar el audio de esta ronda: ¡a ver quién la adivina solo con las opciones!"
         : `🎧 Escuchad… tenéis **${Math.round(game.settings.answerMs / 1000)} s** para elegir.`,
     )
-    .setFooter({ text: `${game.playerIds.length} jugadores · pulsa una opción (solo cuenta la primera)` });
+    .setFooter({ text: `${count(game.playerIds.length, "jugador", "jugadores")} · pulsa una opción (solo cuenta la primera)` });
 }
 
 function revealEmbed(game: QuizGame, result: RoundResult): EmbedBuilder {
@@ -401,7 +401,7 @@ function revealEmbed(game: QuizGame, result: RoundResult): EmbedBuilder {
     .setAuthor({ name: `🎵  Ronda ${result.round.index} de ${result.round.total}` })
     .setTitle(escapeMarkdown(song.title, 200))
     .setURL(song.url)
-    .setDescription([`de **${escapeMarkdown(displayArtist(song.author))}**`, "", ...(lines.length ? lines : ["Nadie respondió 🤐"])].join("\n").slice(0, 4000))
+    .setDescription([`de **${escapeMarkdown(songArtist(song))}**`, "", ...(lines.length ? lines : ["Nadie respondió 🤐"])].join("\n").slice(0, 4000))
     .addFields({ name: "Clasificación", value: top || "Sin puntos todavía" });
 }
 

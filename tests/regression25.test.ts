@@ -195,3 +195,72 @@ test("R25 comandos: registrados una vez, sin /seek ni autocompletado en /play, /
     assert.ok(option && !option.autocomplete, `/${name} sin autocompletado`);
   }
 });
+
+/* ───────── Autoplay y repetir ───────── */
+
+type Internals = { onTrackEnd(ms: number): Promise<void>; playNext(): Promise<void>; autoplayPending: boolean };
+const internals = (player: Fake) => player as unknown as Internals;
+const auto = (id: string, title: string) => song(id, title, "X", { requestedBy: { id: "", name: "Autoplay" } });
+const titles = (player: Fake) => player.queue.map((item) => item.title);
+
+test("Repetir: canción repite al acabar pero deja saltar; cola conserva lo saltado", async () => {
+  const track = fakePlayer({ current: song("aaaaaaaaaaa", "A"), queue: [song("bbbbbbbbbbb", "B")] });
+  track.setLoop("track");
+  await internals(track).onTrackEnd(200_000);
+  assert.deepEqual(titles(track), ["A", "B"]);
+  track.current = track.queue.shift()!;
+  await track.skip();
+  await internals(track).onTrackEnd(60_000);
+  assert.deepEqual(titles(track), ["B"]);
+
+  const all = fakePlayer({ current: song("aaaaaaaaaaa", "A"), queue: [song("bbbbbbbbbbb", "B"), song("ccccccccccc", "C"), song("ddddddddddd", "D")] });
+  all.setLoop("queue");
+  await all.skip();
+  await internals(all).onTrackEnd(60_000);
+  assert.deepEqual(titles(all), ["B", "C", "D", "A"]);
+
+  // "Anterior" devuelve la canción a su sitio, sin dejarla dos veces.
+  all.current = all.queue.shift()!;
+  await all.previous();
+  assert.deepEqual(titles(all), ["A", "B", "C", "D"]);
+  await internals(all).onTrackEnd(5_000);
+
+  // Saltar varias de golpe mantiene el orden de la rueda.
+  all.current = all.queue.shift()!;
+  await all.skip(3);
+  await internals(all).onTrackEnd(60_000);
+  assert.deepEqual(titles(all), ["D", "A", "B", "C"]);
+});
+
+test("Autoplay: lo que pide la gente va delante y al desactivarlo se quita de la cola", async () => {
+  const player = fakePlayer({ current: auto("aaaaaaaaaaa", "Auto 1"), queue: [auto("bbbbbbbbbbb", "Auto 2"), auto("ccccccccccc", "Auto 3")] });
+  await player.enqueue([song("ddddddddddd", "Pedida 1")]);
+  await player.enqueue([song("eeeeeeeeeee", "Pedida 2")]);
+  assert.deepEqual(titles(player), ["Pedida 1", "Pedida 2", "Auto 2", "Auto 3"]);
+  assert.equal(player.dropAutoplay(), 2);
+  assert.deepEqual(titles(player), ["Pedida 1", "Pedida 2"]);
+  assert.equal(player.current?.title, "Auto 1");
+});
+
+test("Autoplay: si alguien pide una canción mientras busca, no la pisa; y Stop lo frena", async () => {
+  const { updateGuildSettings } = await import("../src/db/guildSettings.js");
+  const playNext = GuildPlayer.prototype["playNext" as keyof typeof GuildPlayer.prototype] as unknown as () => Promise<void>;
+
+  const player = fakePlayer();
+  updateGuildSettings(player.guildId, { autoplay: true });
+  const searching = playNext.call(player);
+  assert.equal(internals(player).autoplayPending, true);
+  const requested = song("aaaaaaaaaaa", "Pedida");
+  player.current = requested;
+  await searching;
+  assert.equal(player.current, requested);
+  assert.equal(internals(player).autoplayPending, false);
+
+  const stopped = fakePlayer();
+  updateGuildSettings(stopped.guildId, { autoplay: true });
+  const again = playNext.call(stopped);
+  assert.match(stopped.stop(), /Paré la música/);
+  await again;
+  assert.equal(stopped.current, null);
+  assert.equal((stopped as unknown as { stopRequested: boolean }).stopRequested, false);
+});

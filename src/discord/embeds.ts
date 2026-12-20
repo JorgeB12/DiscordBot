@@ -42,7 +42,7 @@ export function idleEmbed(player?: GuildPlayer): EmbedBuilder {
     .setAuthor({ name: "⏹  Se acabó la cola" })
     .setDescription(
       [
-        "Pon otra canción con el botón **➕ Añadir**, con `/play` o diciendo",
+        "Pon otra canción con el botón **Añadir**, con `/play` o diciendo",
         `\`${config.wakeWord} pon ...\` en el chat.`,
         "",
         `Si no suena nada en **${minutes} min**, me salgo del canal de voz.`,
@@ -232,7 +232,7 @@ export function queueEmbed(player: GuildPlayer, page = 1): EmbedBuilder {
         now,
         "",
         `**A continuación**  ·  ${queueSummary(player)}`,
-        ...(upcoming.length ? upcoming : ["*La cola está vacía. Añade algo con **➕ Añadir** o `/play`.*"]),
+        ...(upcoming.length ? upcoming : ["*La cola está vacía. Añade algo con **Añadir** o `/play`.*"]),
       ].join("\n"),
     )
     .setFooter({
@@ -419,7 +419,9 @@ function statusLine(player: GuildPlayer, extra?: string): string {
 }
 
 function mention(user: { id: string; name: string }): string {
-  return user.id ? `<@${user.id}>` : user.name;
+  if (user.id) return `<@${user.id}>`;
+  // "Autoplay" a secas parecía indicar que el modo estaba encendido.
+  return user.name === "Autoplay" ? "Elegida por autoplay" : user.name;
 }
 
 /**

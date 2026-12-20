@@ -39,6 +39,9 @@ function integer(name: string, fallback: number): number {
   return Number.isFinite(value) ? value : fallback;
 }
 
+// La VM va en UTC: sin esto, la "hora favorita" y los días de Wrapped saldrían con la hora de allí.
+process.env.TZ = optional("TIMEZONE", "America/Puerto_Rico");
+
 export const config = {
   discordToken: required("DISCORD_TOKEN"),
   discordClientId: required("DISCORD_CLIENT_ID"),

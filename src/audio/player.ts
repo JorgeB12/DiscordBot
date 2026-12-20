@@ -39,7 +39,7 @@ import {
 import type { LoopMode } from "./types.js";
 import { fetchMix } from "./autoplay.js";
 import { historyFor, type PlayHistory } from "./history.js";
-import { findDuplicate, moveInQueue, splitDuplicates } from "./queueTools.js";
+import { findDuplicate, isAutoplaySong, moveInQueue, pushRequested, splitDuplicates } from "./queueTools.js";
 import { SleepTimer } from "./sleepTimer.js";
 import { planAutoplay } from "./smartAutoplay.js";
 import { formatDurationWords } from "../util/time.js";
@@ -123,6 +123,10 @@ export class GuildPlayer {
   private consecutiveFailures = 0;
   /** La canción actual terminó por un skip pedido (no por /stop ni "anterior"). */
   private userSkipped = false;
+  /** Canciones que un salto múltiple se llevó por delante: con "repetir cola" vuelven al final. */
+  private skippedOver: Song[] = [];
+  /** El autoplay está buscando qué poner (no suena nada, pero va a sonar). */
+  private autoplayPending = false;
   readonly sleepTimer = new SleepTimer(() => void this.onSleep());
 
   current: Song | null = null;
@@ -402,7 +406,7 @@ export class GuildPlayer {
         if (this.destroyed) return;
         const room = config.maxQueue - this.queue.length - (this.current ? 1 : 0);
         if (room <= 0) return;
-        this.queue.push(...splitDuplicates(batch, this.current, this.queue).fresh.slice(0, room));
+        pushRequested(this.queue, splitDuplicates(batch, this.current, this.queue).fresh.slice(0, room));
         socialQueueChanged(this);
         if (!this.current && !this.playing) await this.playNext();
         else void this.refreshPanel();
@@ -475,7 +479,7 @@ export class GuildPlayer {
     const accepted = incoming.slice(0, room);
     const alreadyActive = Boolean(this.current) || this.playing;
     if (options.next) this.queue.splice(moved.length, 0, ...accepted);
-    else this.queue.push(...accepted);
+    else pushRequested(this.queue, accepted);
     this.clearIdle();
     socialAfterEnqueue(this.socialContext());
     const extra = { duplicates: duplicates || undefined, moved: moved.length || undefined };
@@ -543,6 +547,16 @@ export class GuildPlayer {
     return `Voto para saltar registrado: **${votes}/${required}**. Faltan ${required - votes}.`;
   }
 
+  /** Quita de la cola lo que puso el autoplay (al desactivarlo). La canción que suena sigue hasta acabar. */
+  dropAutoplay(): number {
+    const kept = this.queue.filter((song) => !isAutoplaySong(song));
+    const dropped = this.queue.length - kept.length;
+    if (!dropped) return 0;
+    this.queue.splice(0, this.queue.length, ...kept);
+    void this.refreshPanel();
+    return dropped;
+  }
+
   private voteCount(people: GuildMember[]): number {
     const present = new Set(people.map((person) => person.id));
     for (const id of this.skipVotes) if (!present.has(id)) this.skipVotes.delete(id);
@@ -557,7 +571,7 @@ export class GuildPlayer {
     if (!this.current && this.queue.length === 0) return "No hay nada que saltar.";
     const skipped = this.current?.title;
     const extra = Math.min(Math.max(0, count - 1), this.queue.length);
-    if (extra) this.queue.splice(0, extra);
+    this.skippedOver = extra ? this.queue.splice(0, extra) : [];
     this.skipRequested = true;
     this.userSkipped = true;
     this.player.stop(true);
@@ -568,6 +582,9 @@ export class GuildPlayer {
   async previous(): Promise<string> {
     const last = this.history.pop();
     if (!last) return "No hay canción anterior.";
+    // Con "repetir cola" la anterior ya volvió al final de la cola: la movemos, no la duplicamos.
+    const requeued = this.queue.indexOf(last);
+    if (requeued >= 0) this.queue.splice(requeued, 1);
     if (this.current) this.queue.unshift(this.current);
     this.queue.unshift(last);
     this.current = null;
@@ -577,6 +594,10 @@ export class GuildPlayer {
   }
 
   stop(): string {
+    if (this.autoplayPending) {
+      this.stopRequested = true;
+      return "Paré la música y vacié la cola.";
+    }
     if (!this.current && this.queue.length === 0) return "No hay música sonando.";
     const heard = this.playbackPositionMs;
     if (this.current && !this.playingFallbackRadio && heard >= FAILED_TRACK_MS) {
@@ -823,6 +844,8 @@ export class GuildPlayer {
     this.skipRequested = false;
     const userSkipped = this.userSkipped;
     this.userSkipped = false;
+    const skippedOver = this.skippedOver ?? [];
+    this.skippedOver = [];
     // Wrapped (solo para quien lo activó): cuenta lo que de verdad sonó.
     if (finished) socialTrackEnded(this.socialContext(), finished, playedMs);
 
@@ -847,8 +870,9 @@ export class GuildPlayer {
       if (playedMs >= FAILED_TRACK_MS || userSkipped) {
         this.playHistory.record(finished, { playedMs, skipped: userSkipped });
       }
-      if (!wasSkip && this.loopMode === "queue") {
-        this.queue.push(finished);
+      // Saltar pasa a la siguiente, pero no saca la canción de la cola que se repite.
+      if (this.loopMode === "queue" && (!wasSkip || userSkipped)) {
+        this.queue.push(finished, ...skippedOver);
       }
     }
 
@@ -916,8 +940,13 @@ export class GuildPlayer {
     // Autoplay: si el servidor lo tiene activado, seguimos con canciones parecidas a las que gustaron,
     // sin repetir las recientes ni las saltadas y variando de artista.
     if (!this.destroyed && !this.stopRequested && getGuildSettings(this.guildId).autoplay) {
-      const picks = await planAutoplay({ history: this.playHistory, current: null, queue: this.queue, limit: 3, fetchMix });
-      if (picks.length && !this.destroyed && !this.queue.length && !this.stopRequested) {
+      this.autoplayPending = true;
+      const picks = await planAutoplay({ history: this.playHistory, current: null, queue: this.queue, limit: 3, fetchMix })
+        .catch(() => [])
+        .finally(() => (this.autoplayPending = false));
+      // Mientras buscábamos alguien pidió una canción: ya está sonando, no la pisamos.
+      if (this.current || this.queue.length) return;
+      if (picks.length && !this.destroyed && !this.stopRequested && getGuildSettings(this.guildId).autoplay) {
         const requester = { id: "", name: "Autoplay" };
         this.queue.push(...picks.map((pick) => ({ ...pick, requestedBy: requester })));
         console.log(`[autoplay] +${picks.length}: ${picks.map((pick) => pick.title).join(" | ")}`);

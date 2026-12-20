@@ -1,5 +1,5 @@
 import type { Song } from "./musicPlayer.js";
-import { normalizeTitle, primaryArtist, songKey } from "./queueTools.js";
+import { isAutoplaySong, normalizeTitle, primaryArtist, songKey } from "./queueTools.js";
 
 export type HistoryEntry = {
   song: Song;
@@ -32,7 +32,7 @@ export class PlayHistory {
       endedAt: info.endedAt ?? Date.now(),
       playedMs: Math.max(0, Math.round(info.playedMs)),
       skipped: info.skipped,
-      autoplay: !song.requestedBy.id && song.requestedBy.name === "Autoplay",
+      autoplay: isAutoplaySong(song),
     };
     this.entries.push(entry);
     if (this.entries.length > this.limit) this.entries.splice(0, this.entries.length - this.limit);

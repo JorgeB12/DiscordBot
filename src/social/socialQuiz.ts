@@ -1,6 +1,6 @@
 import type { LibrarySong } from "../db/library.js";
 import { addQuizResult } from "../db/socialStore.js";
-import { displayArtist, normalizeTitle, shuffled, similarity, songKey, type Rng } from "./socialText.js";
+import { normalizeTitle, shuffled, similarity, songArtist, songKey, type Rng } from "./socialText.js";
 
 /**
  * Quiz de fragmentos: suena un trozo de una canción y hay que adivinar cuál es.
@@ -71,7 +71,7 @@ export function pickOffset(song: Pick<LibrarySong, "durationMs">, clipMs: number
 }
 
 export function choiceLabel(song: LibrarySong): string {
-  const artist = displayArtist(song.author);
+  const artist = songArtist(song);
   const title = song.title.length > 60 ? `${song.title.slice(0, 59)}…` : song.title;
   const label = title.toLowerCase().includes(artist.toLowerCase()) ? title : `${title} — ${artist}`;
   return label.slice(0, 80);

@@ -194,6 +194,10 @@ test("QA socialWrapped: opt-in estricto, umbrales, rachas, exportación y borrad
   assert.equal(summary.plays, 3);
   assert.equal(summary.longestStreakDays, 3);
   assert.equal(topArtistsOf(userIn, 2)[0], "A1");
+  // El artista sale del título, no del canal que subió el vídeo.
+  const lyrics = { userId: "u", guildId: "g", songId: "s", title: "SZA - Good Days (Lyrics)", author: "7clouds", url: "x", durationMs: 1, listenedMs: 1, playedAt: Date.UTC(2026, 11, 20, 4) };
+  const byArtist = buildWrapped([lyrics], "todo");
+  assert.equal(byArtist.topArtists[0]!.name, "SZA");
   assert.equal(periodRange("año", now).label, "2026");
 
   const empty = buildWrapped([], "todo");
