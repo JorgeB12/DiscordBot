@@ -57,9 +57,23 @@ import {
   searchEmbed,
   searchResolvedEmbed,
   stalePanelEmbed,
+  panelNotice,
 } from "./embeds.js";
 import { classifyRequest, parseIntent } from "./intent.js";
+import {
+  AUDIO_COMMAND_NAMES,
+  audioCommands,
+  handleAudioSlash,
+  runAudioIntent,
+} from "./audioCommands.js";
 import type { LoopMode } from "../audio/types.js";
+import { socialCommands } from "../social/socialCommands.js";
+import {
+  SOCIAL_COMMAND_NAMES,
+  handleSocialAutocomplete,
+  handleSocialComponent,
+  handleSocialSlash,
+} from "../social/socialHandlers.js";
 
 const SEARCH_TTL_MS = 60_000;
 
@@ -136,6 +150,8 @@ export const slashCommands = [
   configCommand,
   radioCommand,
   ...libraryCommands,
+  ...audioCommands,
+  ...socialCommands,
   // Clic derecho en un mensaje → Apps → "Añadir a Bemol"
   new ContextMenuCommandBuilder().setName("Añadir a Bemol").setType(ApplicationCommandType.Message),
 ].map((command) => command.toJSON());
@@ -157,11 +173,14 @@ export async function registerSlashCommands(): Promise<void> {
 export async function handleInteraction(interaction: Interaction): Promise<void> {
   if (interaction.isAutocomplete()) {
     if (LIBRARY_COMMAND_NAMES.has(interaction.commandName)) await handleLibraryAutocomplete(interaction);
+    else if (SOCIAL_COMMAND_NAMES.has(interaction.commandName)) await handleSocialAutocomplete(interaction);
     return;
   }
   if (interaction.isChatInputCommand()) {
     if (LIBRARY_COMMAND_NAMES.has(interaction.commandName)) await handleLibrarySlash(interaction);
     else if (interaction.commandName === "radio") await handleRadio(interaction);
+    else if (AUDIO_COMMAND_NAMES.has(interaction.commandName)) await handleAudioSlash(interaction);
+    else if (SOCIAL_COMMAND_NAMES.has(interaction.commandName)) await handleSocialSlash(interaction);
     else await handleSlash(interaction);
     return;
   }
@@ -169,6 +188,7 @@ export async function handleInteraction(interaction: Interaction): Promise<void>
     await handleAddFromMessage(interaction);
     return;
   }
+  if (interaction.isButton() && (await handleSocialComponent(interaction))) return;
   if (interaction.isButton() || interaction.isStringSelectMenu() || interaction.isModalSubmit()) {
     if (await handleLibraryComponent(interaction)) return;
   }
@@ -425,11 +445,9 @@ async function handleButton(interaction: ButtonInteraction): Promise<void> {
   // Refrescamos al instante el mensaje pulsado. Si es un panel antiguo que
   // sobrevivió, lo retiramos para que solo quede uno activo. Si el panel se
   // acaba de reubicar, el mensaje ya no existe y la edición falla sin más.
-  const payload =
-    session.isLivePanel(interaction.message.id)
-      ? playerPanel(session)
-      : { embeds: [stalePanelEmbed()], components: [] };
-  await interaction.editReply(payload).catch(() => undefined);
+  if (!session.isLivePanel(interaction.message.id)) {
+    await interaction.editReply(panelNotice(stalePanelEmbed())).catch(() => undefined);
+  }
 }
 
 /* ─────────────────────────── Modal y menús desplegables ─────────────────────────── */
@@ -657,6 +675,11 @@ async function dispatchIntent(
       session!.setTextChannel(textChannel);
       return queueView(session!, intent.page);
     }
+    case "history":
+    case "sleep":
+    case "move":
+    case "playnext":
+      return runAudioIntent(member, intent, textChannel);
     case "unknown":
       return {
         embeds: [

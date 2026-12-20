@@ -1,0 +1,197 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import type { Song } from "../src/audio/musicPlayer.js";
+import type { GuildPlayer as GuildPlayerType } from "../src/audio/player.js";
+
+// Bemol 2.5: integración en el reproductor y en los comandos, sin Discord ni red.
+process.env.BEMOL_DB_PATH = ":memory:";
+process.env.DISCORD_TOKEN = "dummy-token";
+process.env.DISCORD_CLIENT_ID = "123456789012345678";
+
+const { GuildPlayer } = await import("../src/audio/player.js");
+const { historyFor } = await import("../src/audio/history.js");
+const { SleepTimer } = await import("../src/audio/sleepTimer.js");
+const { parseIntent, classifyRequest } = await import("../src/discord/intent.js");
+const { slashCommands } = await import("../src/discord/handlers.js");
+const { AUDIO_COMMAND_NAMES } = await import("../src/discord/audioCommands.js");
+
+let guildSeq = 0;
+
+function song(id: string, title: string, author = "Artista", extra: Partial<Song> = {}): Song {
+  return {
+    id,
+    title,
+    author,
+    url: `https://www.youtube.com/watch?v=${id}`,
+    durationMs: 200_000,
+    thumbnail: null,
+    requestedBy: { id: "u1", name: "Ana" },
+    ...extra,
+  } as Song;
+}
+
+type Fake = GuildPlayerType & Record<string, unknown> & { calls: string[] };
+
+/** GuildPlayer sin conexión de voz: solo el estado y stubs de lo que toca Discord. */
+function fakePlayer(options: { current?: Song | null; queue?: Song[]; status?: string; positionMs?: number } = {}): Fake {
+  const self = Object.create(GuildPlayer.prototype) as Fake;
+  const calls: string[] = [];
+  const status = options.status ?? (options.current ? "playing" : "idle");
+  Object.assign(self, {
+    calls,
+    guildId: `g25-${++guildSeq}`,
+    guild: { name: "Servidor" },
+    current: options.current ?? null,
+    queue: [...(options.queue ?? [])],
+    history: [],
+    destroyed: false,
+    stream: null,
+    skipRequested: false,
+    stopRequested: false,
+    userSkipped: false,
+    consecutiveFailures: 0,
+    loopMode: "off",
+    volume: 0.5,
+    skipVotes: new Set(),
+    player: {
+      state: { status, resource: { playbackDuration: options.positionMs ?? 0 } },
+      stop: () => calls.push("player.stop"),
+      play: () => calls.push("player.play"),
+    },
+    refreshPanel: async () => void calls.push("refreshPanel"),
+    playNext: async () => void calls.push("playNext"),
+    clearIdle: () => undefined,
+    armIdle: () => undefined,
+    stopPanelLoop: () => undefined,
+    syncVoiceStatus: async () => undefined,
+    destroy: async (reason: string) => void calls.push(`destroy:${reason}`),
+  });
+  // Campo de clase que Object.create no inicializa; dispara el onSleep real.
+  Object.assign(self, { sleepTimer: new SleepTimer(() => void (self as unknown as { onSleep(): Promise<void> }).onSleep()) });
+  return self;
+}
+
+test("R25 duplicados: una canción que ya suena o está en cola no se repite", async () => {
+  const playing = song("aaaaaaaaaaa", "Daft Punk - One More Time (Official Video)", "DaftPunkVEVO");
+  const queued = song("bbbbbbbbbbb", "Otra", "B");
+  const player = fakePlayer({ current: playing, queue: [queued] });
+
+  await assert.rejects(player.enqueue([song("ccccccccccc", "One More Time (Audio)", "Daft Punk - Topic")], undefined, { dedupe: true }), /ya está sonando/);
+  await assert.rejects(player.enqueue([{ ...queued }], undefined, { dedupe: true }), /ya está en la cola \(posición 1\)/);
+
+  // En un lote solo entran las nuevas y se informa de las descartadas.
+  const fresh = song("ddddddddddd", "Nueva", "D");
+  const result = await player.enqueue([{ ...queued }, fresh, { ...fresh }], undefined, { dedupe: true });
+  assert.deepEqual(result.songs.map((s) => s.id), ["ddddddddddd"]);
+  assert.equal(result.duplicates, 2);
+  assert.equal(result.started, false);
+  assert.deepEqual(player.queue.map((s) => s.id), ["bbbbbbbbbbb", "ddddddddddd"]);
+
+  // Sin dedupe (p. ej. al restaurar una sesión) se respeta todo.
+  await player.enqueue([{ ...queued }]);
+  assert.equal(player.queue.length, 3);
+});
+
+test("R25 reproducir siguiente: entra al principio y sube las que ya estaban en cola", async () => {
+  const a = song("aaaaaaaaaaa", "A", "A");
+  const b = song("bbbbbbbbbbb", "B", "B");
+  const c = song("ccccccccccc", "C", "C");
+  const player = fakePlayer({ current: song("zzzzzzzzzzz", "Suena", "Z"), queue: [a, b, c] });
+
+  const fresh = song("nnnnnnnnnnn", "Nueva", "N");
+  const result = await player.enqueue([fresh], undefined, { next: true, dedupe: true });
+  assert.equal(result.started, false);
+  assert.deepEqual(player.queue.map((s) => s.title), ["Nueva", "A", "B", "C"]);
+
+  const moved = await player.enqueue([{ ...c }], undefined, { next: true, dedupe: true });
+  assert.equal(moved.moved, 1);
+  assert.deepEqual(player.queue.map((s) => s.title), ["C", "Nueva", "A", "B"]);
+  assert.equal(player.queue.length, 4, "subir no duplica");
+});
+
+test("R25 mover en cola: posiciones base 1, acotadas y con aviso si no existe", () => {
+  const player = fakePlayer({ current: song("zzzzzzzzzzz", "Suena"), queue: ["A", "B", "C", "D"].map((t, i) => song(`q${i}qqqqqqqqq`, t, t)) });
+  assert.match(player.move(4, 1), /Moví \*\*D\*\* a la posición 1/);
+  assert.deepEqual(player.queue.map((s) => s.title), ["D", "A", "B", "C"]);
+  assert.match(player.move(1, 99), /posición 4/);
+  assert.match(player.move(9, 1), /no existe/);
+});
+
+test("R25 historial: registra lo que sonó al acabar, al saltar y al parar; ignora fallos", async () => {
+  const first = song("aaaaaaaaaaa", "Primera", "A");
+  const player = fakePlayer({ current: first, queue: [song("bbbbbbbbbbb", "Segunda", "B")] });
+  const history = historyFor(player.guildId);
+
+  // Termina sola tras sonar entera.
+  await (player as unknown as { onTrackEnd(ms: number): Promise<void> }).onTrackEnd(180_000);
+  assert.equal(history.size, 1);
+  assert.equal(history.recent()[0]!.playedMs, 180_000);
+  assert.equal(history.recent()[0]!.skipped, false);
+
+  // Saltada a propósito enseguida: cuenta como "no gustó" para el autoplay.
+  player.current = song("ccccccccccc", "Saltada", "C");
+  await player.skip();
+  await (player as unknown as { onTrackEnd(ms: number): Promise<void> }).onTrackEnd(8_000);
+  assert.equal(history.recent()[0]!.skipped, true);
+  assert.ok(history.dislikedKeys().has("yt:ccccccccccc"));
+
+  // Un fallo (no sonó) no ensucia el historial.
+  player.current = song("ddddddddddd", "Rota", "D");
+  await (player as unknown as { onTrackEnd(ms: number): Promise<void> }).onTrackEnd(100);
+  assert.equal(history.size, 2);
+
+  // /stop guarda la que sonaba.
+  const stopped = fakePlayer({ current: song("eeeeeeeeeee", "Parada", "E"), positionMs: 50_000 });
+  assert.match(stopped.stop(), /Paré la música/);
+  assert.equal(historyFor(stopped.guildId).recent()[0]!.song.title, "Parada");
+  assert.equal(historyFor(stopped.guildId).search("parada").length, 1);
+});
+
+test("R25 temporizador: al acabar la canción Bemol se sale en vez de seguir", async () => {
+  const player = fakePlayer({ current: song("aaaaaaaaaaa", "Última"), queue: [song("bbbbbbbbbbb", "No sonará")] });
+  assert.match(player.sleepAtEndOfTrack(), /al acabar \*\*Última\*\*/);
+  assert.match(player.sleepStatus(), /al acabar la canción/);
+  await (player as unknown as { onTrackEnd(ms: number): Promise<void> }).onTrackEnd(150_000);
+  assert.ok(player.calls.includes("destroy:manual"));
+  assert.ok(!player.calls.includes("playNext"));
+
+  const timed = fakePlayer({ current: song("ccccccccccc", "Tema") });
+  assert.match(timed.setSleepTimer(20 * 60_000), /20 min/);
+  assert.match(timed.sleepStatus(), /Me salgo en/);
+  assert.match(timed.cancelSleep(), /cancelado/);
+  assert.match(timed.cancelSleep(), /No había/);
+});
+
+test("R25 órdenes de texto: historial, dormir, mover y siguiente (sin seek)", () => {
+  assert.notEqual(parseIntent("Bemol adelanta 30").type, "seek");
+  assert.deepEqual(parseIntent("Bemol dormir 1h30m"), { type: "sleep", action: "set", ms: 90 * 60_000 });
+  assert.deepEqual(parseIntent("Bemol historial 2"), { type: "history", page: 2 });
+  assert.deepEqual(parseIntent("Bemol dormir 20"), { type: "sleep", action: "set", ms: 20 * 60_000 });
+  assert.deepEqual(parseIntent("Bemol dormir al acabar la canción"), { type: "sleep", action: "endOfTrack" });
+  assert.deepEqual(parseIntent("Bemol cancela el temporizador"), { type: "sleep", action: "cancel" });
+  assert.deepEqual(parseIntent("Bemol mueve 5 a 2"), { type: "move", from: 5, to: 2 });
+  assert.deepEqual(parseIntent("Bemol pon a continuación Bohemian Rhapsody"), { type: "playnext", query: "Bohemian Rhapsody" });
+
+  // Lo de 2.0 sigue igual.
+  assert.deepEqual(parseIntent("Bemol siguiente"), { type: "skip", count: 1 });
+  assert.deepEqual(parseIntent("Bemol pon Despacito"), { type: "play", query: "Despacito" });
+  assert.deepEqual(parseIntent("Bemol anterior"), { type: "previous" });
+  // En el canal de música, un título normal sigue siendo canción.
+  assert.equal(classifyRequest("Sigue así").kind, "song");
+  assert.equal(classifyRequest("dormir 20").kind, "command");
+});
+
+test("R25 comandos: registrados una vez, sin /seek ni autocompletado en /play, /add y /playnext", () => {
+  const names = slashCommands.map((command) => command.name);
+  for (const name of ["seek", "adelantar", "retroceder"]) assert.ok(!names.includes(name), `/${name} eliminado`);
+  for (const name of ["historial", "dormir", "mover", "playnext"]) {
+    assert.equal(names.filter((n) => n === name).length, 1, `/${name} una sola vez`);
+    assert.ok(AUDIO_COMMAND_NAMES.has(name));
+  }
+  assert.equal(new Set(names).size, names.length, "sin nombres repetidos");
+  for (const name of ["play", "add", "playnext"]) {
+    const command = slashCommands.find((c) => c.name === name)!;
+    const option = (command.options ?? []).find((o) => o.name === "cancion") as { autocomplete?: boolean } | undefined;
+    assert.ok(option && !option.autocomplete, `/${name} sin autocompletado`);
+  }
+});

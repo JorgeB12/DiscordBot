@@ -1,8 +1,10 @@
 import { stripWakeWord } from "../config.js";
 import { extractYoutubeUrl } from "../audio/musicPlayer.js";
 import type { LoopMode } from "../audio/types.js";
+import { parseAudioIntent, type AudioIntent } from "../audio/audioIntent.js";
 
 export type Intent =
+  | AudioIntent
   | { type: "join" }
   | { type: "leave" }
   | { type: "play"; query: string }
@@ -25,6 +27,9 @@ export type Intent =
 export function parseIntent(utterance: string): Intent {
   const text = stripWakeWord(utterance.trim());
   if (!text) return { type: "unknown", text: "" };
+
+  const audio = parseAudioIntent(text);
+  if (audio) return audio;
 
   if (/^(ven|unete|únete|entra|join|metete|métete)\b/i.test(text)) {
     return { type: "join" };

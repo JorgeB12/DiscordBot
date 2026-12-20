@@ -1,4 +1,4 @@
-import { EmbedBuilder, type APIEmbedField } from "discord.js";
+import { ContainerBuilder, EmbedBuilder, MessageFlags, SectionBuilder, type APIEmbedField } from "discord.js";
 import type { GuildPlayer, LeaveReason } from "../audio/player.js";
 import { artworkUrl, type Song } from "../audio/musicPlayer.js";
 import { config } from "../config.js";
@@ -15,42 +15,22 @@ const QUEUE_PAGE_SIZE = 10;
 
 /* ────────────────────────── Panel de reproducción ────────────────────────── */
 
-export function nowPlayingEmbed(player: GuildPlayer): EmbedBuilder {
-  const song = player.current;
-  if (!song) return idleEmbed(player);
+function panelPayload(container: ContainerBuilder) {
+  return {
+    flags: MessageFlags.IsComponentsV2 as const,
+    allowedMentions: { parse: [] },
+    components: [container],
+  };
+}
 
-  const position = player.playbackPositionMs;
-  const next = player.queue[0];
-  const paused = player.paused;
-
-  // Todo va en la descripción, en líneas cortas: los campos en columnas se
-  // amontonan en móvil o en ventanas estrechas.
-  const lines = [
-    song.author ? `*${escapeMd(song.author)}*` : null,
-    "",
-    progressBar(position, song.durationMs),
-    "",
-    `**Pedida por** ${mention(song.requestedBy)}`,
-    sourceLine(song),
-    `**En cola** ${queueSummary(player)}`,
-    next ? `**Siguiente** [${escapeMd(next.title)}](${next.url}) \`${formatDuration(next.durationMs)}\`` : null,
-  ].filter((line) => line !== null);
-
-  const live = song.kind === "stream";
-  const embed = new EmbedBuilder()
-    .setColor(paused ? PAUSED_COLOR : BEMOL_COLOR)
-    .setAuthor({ name: paused ? "⏸  En pausa" : live ? "📻  Radio en directo" : "▶  Sonando ahora" })
-    .setTitle(song.title.slice(0, 256))
-    .setURL(song.url)
-    .setDescription(lines.join("\n"))
-    .setFooter({
-      text: statusLine(player, "Se actualiza cada 12 s"),
-      iconURL: song.requestedBy.avatarUrl,
-    });
-
-  const art = artworkUrl(song);
-  if (art) embed.setThumbnail(art);
-  return embed;
+// Un mensaje convertido a Components V2 ya no admite embeds, ni al despedirse.
+export function panelNotice(embed: EmbedBuilder, idle = false) {
+  const { color, author, description, footer } = embed.data;
+  const container = new ContainerBuilder().setAccentColor(color ?? BEMOL_COLOR);
+  const text = ["-# ♭  BEMOL", author && `### ${author.name}`, description, footer && `-# ${footer.text}`];
+  container.addTextDisplayComponents(t => t.setContent(text.filter(Boolean).join("\n")));
+  if (idle) container.addActionRowComponents(...idleControls());
+  return { ...panelPayload(container), attachments: [], embeds: [] };
 }
 
 export function idleEmbed(player?: GuildPlayer): EmbedBuilder {
@@ -95,17 +75,38 @@ export function stalePanelEmbed(): EmbedBuilder {
     .setDescription("Este panel ya no está activo. El panel actual está más abajo; si no lo ves, usa `/sonando`.");
 }
 
-export function playerPanel(player: GuildPlayer) {
-  return {
-    embeds: [nowPlayingEmbed(player)],
-    components: player.current
-      ? playerControls({
-          paused: player.paused,
-          loop: player.loop,
-          hasPrevious: player.history.length > 0,
-        })
-      : idleControls(),
-  };
+export function playerPanel(player: GuildPlayer, banner?: string) {
+  const song = player.current;
+  if (!song) return panelNotice(idleEmbed(player), true);
+  const live = song.kind === "stream";
+  const state = player.paused ? "Ⅱ  EN PAUSA" : live ? "●  RADIO EN DIRECTO" : "▶  SONANDO";
+  const panel = new ContainerBuilder().setAccentColor(player.paused ? PAUSED_COLOR : BEMOL_COLOR);
+  panel.addTextDisplayComponents(t => t.setContent(`-# ♭  BEMOL   /   ${state}`));
+  const art = artworkUrl(song);
+  const title = escapeMd(song.title.slice(0, 100));
+  const link = /^https?:\/\//i.test(song.url) && song.url.length < 600
+    ? `[${title}](<${song.url.replace(/[<>]/g, encodeURIComponent)}>)` : title;
+  const heading = `### ${link}\n${escapeMd(song.author || "Audio")}  ·  ${mention(song.requestedBy)}`;
+  if (banner) {
+    panel.addMediaGalleryComponents(g => g.addItems(i => i.setURL(banner).setDescription(song.title.slice(0, 256))));
+  }
+  if (!banner && art && /^https?:\/\//i.test(art) && art.length < 2048) {
+    panel.addSectionComponents(new SectionBuilder().addTextDisplayComponents(t => t.setContent(heading))
+      .setThumbnailAccessory(t => t.setURL(art)));
+  } else panel.addTextDisplayComponents(t => t.setContent(heading));
+  const source = sourceLine(song)?.replace("**Fuente** ", "");
+  const progress = live ? "📻  Señal en directo" : progressBar(player.playbackPositionMs, song.durationMs, 16);
+  panel.addTextDisplayComponents(t => t.setContent(`${progress}\n-# ${statusLine(player, source)}`));
+  panel.addActionRowComponents(...playerControls({
+    paused: player.paused, loop: player.loop, hasPrevious: player.history.length > 0,
+  }));
+  if (player.queue.length) {
+    panel.addSeparatorComponents(s => s);
+    const preview = player.queue.slice(0, 3).map((item, i) =>
+      `\`0${i + 1}\`  ${escapeMd(item.title.slice(0, 48))}${item.title.length > 48 ? "…" : ""}  ·  \`${formatDuration(item.durationMs)}\``);
+    panel.addTextDisplayComponents(t => t.setContent(`-# A CONTINUACIÓN   /   ${queueSummary(player)}\n${preview.join("\n")}`));
+  }
+  return panelPayload(panel);
 }
 
 /* ────────────────────────────── Añadir a la cola ────────────────────────────── */
@@ -186,7 +187,6 @@ export function queuePage(player: GuildPlayer, page = 1): { position: number; so
 }
 
 export function queueEmbed(player: GuildPlayer, page = 1): EmbedBuilder {
-  const total = player.queue.length;
   const pages = queuePageCount(player);
   const current = Math.min(Math.max(1, page), pages);
   const slice = queuePage(player, current);
@@ -202,21 +202,19 @@ export function queueEmbed(player: GuildPlayer, page = 1): EmbedBuilder {
 
   const embed = new EmbedBuilder()
     .setColor(BEMOL_COLOR)
-    .setAuthor({ name: `📃  Cola de ${player.guildName}` })
+    .setAuthor({ name: `♭  BEMOL   /   ${player.guildName}` })
     .setDescription(
       [
         "**Sonando ahora**",
         now,
         "",
-        "**A continuación**",
+        `**A continuación**  ·  ${queueSummary(player)}`,
         ...(upcoming.length ? upcoming : ["*La cola está vacía. Añade algo con **➕ Añadir** o `/play`.*"]),
       ].join("\n"),
     )
     .setFooter({
       text: [
         pages > 1 ? `Página ${current}/${pages}` : null,
-        `${total} ${total === 1 ? "canción" : "canciones"} en cola`,
-        total ? `${formatDurationWords(player.queueDurationMs)} restantes` : null,
         `Repetir: ${LOOP_LABEL[player.loop]}`,
         `Volumen: ${player.volumePercent}%`,
       ]
@@ -303,8 +301,9 @@ export function helpEmbed(wakeWord: string): EmbedBuilder {
         value: [
           "`/cola` — ver la cola y quitar canciones desde el menú",
           "`/sonando` — vuelve a mostrar el panel",
-          "`/quitar 3` · `/limpiar`",
-          `\`${w} cola\` · \`${w} qué suena\` · \`${w} quita 3\` · \`${w} limpia\``,
+          "`/quitar 3` · `/limpiar` · `/mover 5 2` · `/playnext canción` — la pone justo después",
+          "`/historial` — lo que ha sonado · `/dormir 30` — me salgo pasado ese tiempo o al acabar la canción",
+          `\`${w} cola\` · \`${w} qué suena\` · \`${w} quita 3\` · \`${w} limpia\` · \`${w} dormir 20\``,
         ].join("\n"),
       },
       {
@@ -315,9 +314,18 @@ export function helpEmbed(wakeWord: string): EmbedBuilder {
         name: "🎧  Tu biblioteca (en cualquier servidor)",
         value: [
           "`/playlist crear` · `añadir` · `ver` · `reproducir` · `quitar` · `eliminar` · `compartir` · `lista`",
-          "`/like` y el botón **❤️ Me gusta** del panel guardan en favoritas · `/favoritos ver` · `reproducir`",
-          "Botón **📋 A playlist** del panel: guarda la que suena o toda la cola (un álbum entero, por ejemplo)",
+          "`/like` y el botón **❤️** del panel guardan en favoritas · `/favoritos ver` · `reproducir`",
+          "Botón **📋** del panel: guarda la que suena o toda la cola (un álbum entero, por ejemplo)",
           "También **💾** en `/buscar` y **Guardar como playlist** en la vista de cola",
+        ].join("\n"),
+      },
+      {
+        name: "🎉  Social",
+        value: [
+          "`/wrapped` — tu resumen musical (desactivado hasta que lo actives con `/wrapped activar`)",
+          "`/perfil` — tu perfil y la compatibilidad con otra persona · `/blend invitar` — mezcla vuestras favoritas",
+          "`/quiz iniciar` — adivina la canción · `/fiesta iniciar` — cola por turnos y votos",
+          "`/misdatos exportar` · `/misdatos borrar` — descarga o borra todo lo social que guardo de ti",
         ].join("\n"),
       },
       {
@@ -337,7 +345,7 @@ export function helpEmbed(wakeWord: string): EmbedBuilder {
     config.supportUrl ? `[Soporte](${config.supportUrl})` : null,
   ].filter((link) => link !== null);
   if (legal.length) {
-    embed.addFields({ name: "ℹ️  Acerca de Bemol", value: `${legal.join(" · ")}\nSolo guardo lo que creas a propósito (playlists, favoritos y la configuración del servidor); puedes borrarlo cuando quieras.` });
+    embed.addFields({ name: "ℹ️  Acerca de Bemol", value: `${legal.join(" · ")}\nSolo guardo lo que creas a propósito (playlists, favoritos, configuración del servidor y, si los usas, Wrapped, perfil, quiz y Blend); puedes borrarlo cuando quieras.` });
   }
 
   return embed.setFooter({

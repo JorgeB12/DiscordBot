@@ -6,12 +6,13 @@ import {
   type GuildTextBasedChannel,
   type Message,
   type MessageCreateOptions,
-  type MessageEditOptions,
 } from "discord.js";
 import type { Song } from "../audio/musicPlayer.js";
 import { config } from "../config.js";
 import { getGuildSettings, listMusicChannelGuilds, updateGuildSettings } from "../db/guildSettings.js";
-import { BEMOL_COLOR, OK_COLOR } from "./embeds.js";
+import { BEMOL_COLOR, OK_COLOR, panelNotice } from "./embeds.js";
+import { editPlayerPanel } from "./cover.js";
+import type { GuildPlayer } from "../audio/player.js";
 import { formatDuration } from "../util/time.js";
 
 /**
@@ -101,7 +102,7 @@ export async function ensureRequestHeader(guild: Guild): Promise<Message | null>
 
     let header = await fetchStoredHeader(guild);
     if (!header || header.channelId !== channel.id) {
-      header = await channel.send({ embeds: [requestIdleEmbed()] }).catch(() => null);
+      header = await channel.send(panelNotice(requestIdleEmbed(), true)).catch(() => null);
       if (!header) return null;
       updateGuildSettings(guild.id, { requestPanelMessageId: header.id });
     }
@@ -118,11 +119,12 @@ export async function ensureRequestHeader(guild: Guild): Promise<Message | null>
 }
 
 /** Refleja el estado del reproductor en el panel fijo. */
-export async function updateRequestHeader(guild: Guild, payload: MessageEditOptions): Promise<void> {
+export async function updateRequestHeader(guild: Guild, player?: GuildPlayer): Promise<void> {
   const header = await ensureRequestHeader(guild);
   if (!header) return;
   try {
-    await header.edit(payload);
+    const updated = player ? await editPlayerPanel(header, player) : await header.edit(panelNotice(requestIdleEmbed(), true));
+    if (headers.get(guild.id) === header) headers.set(guild.id, updated);
   } catch {
     // Lo borraron a mano: la próxima vez se vuelve a crear.
     headers.delete(guild.id);
@@ -132,7 +134,7 @@ export async function updateRequestHeader(guild: Guild, payload: MessageEditOpti
 
 /** Sin reproductor: el panel vuelve a las instrucciones. */
 export async function setRequestHeaderIdle(guild: Guild): Promise<void> {
-  await updateRequestHeader(guild, { embeds: [requestIdleEmbed()], components: [] });
+  await updateRequestHeader(guild);
 }
 
 /** Servidores con canal de música: los de `/config canal` y el del .env. */

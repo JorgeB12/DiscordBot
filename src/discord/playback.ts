@@ -7,6 +7,7 @@ import type {
   Message,
   MessageContextMenuCommandInteraction,
   MessageCreateOptions,
+  MessageFlags,
   ModalSubmitInteraction,
   StringSelectMenuInteraction,
   VoiceBasedChannel,
@@ -16,6 +17,7 @@ import { deleteVoiceSession, getVoiceSession, setVoiceSession } from "../audio/r
 import type { Requester, Song } from "../audio/musicPlayer.js";
 import type { LibrarySong } from "../db/library.js";
 import { rememberSongs } from "./library.js";
+import { playNextEmbed } from "./audioReplies.js";
 import { errorEmbed, playerPanel, playlistQueuedEmbed, queuedEmbed } from "./embeds.js";
 import { CONFIRM_MS, autoDelete, isRequestChannel, requestConfirmEmbed } from "./requestChannel.js";
 
@@ -25,18 +27,21 @@ import { CONFIRM_MS, autoDelete, isRequestChannel, requestConfirmEmbed } from ".
  */
 
 export type MusicReply = {
-  embeds: EmbedBuilder[];
+  embeds?: EmbedBuilder[];
+  flags?: MessageFlags.IsComponentsV2;
+  allowedMentions?: MessageCreateOptions["allowedMentions"];
   components?: MessageCreateOptions["components"];
   /** Se llama con el mensaje ya publicado (para adoptarlo como panel, caducar menús, etc.). */
   onSent?: (message: Message) => void | Promise<void>;
 };
 
-type SendFn = (payload: { embeds: EmbedBuilder[]; components: MessageCreateOptions["components"] }) => Promise<Message>;
+type SendFn = (payload: Omit<MusicReply, "onSent">) => Promise<Message>;
 
 /** Envía la respuesta y ejecuta el gancho `onSent` con el mensaje resultante. */
 export async function deliver(reply: MusicReply, send: SendFn): Promise<Message> {
-  const sent = await send({ embeds: reply.embeds, components: reply.components ?? [] });
-  await reply.onSent?.(sent);
+  const { onSent, ...payload } = reply;
+  const sent = await send(payload);
+  await onSent?.(sent);
   return sent;
 }
 
@@ -76,11 +81,12 @@ export async function joinChannel(
   }
 }
 
-/** Busca/resuelve `query` y lo pone o lo encola en el canal del usuario. */
+/** Busca/resuelve `query` y lo pone o lo encola en el canal del usuario. Con `next`, delante de la cola. */
 export async function playFor(
   member: GuildMember,
   query: string,
   textChannel: GuildTextBasedChannel | null,
+  options: { next?: boolean } = {},
 ): Promise<MusicReply> {
   const channel = member.voice.channel;
   const inRequest = isRequestChannel(member.guild.id, textChannel?.id);
@@ -93,8 +99,9 @@ export async function playFor(
     player = await joinChannel(channel, textChannel);
     player.setTextChannel(textChannel);
     // En el canal de música el panel es el mensaje fijo: no adoptamos la respuesta.
-    const result = await player.playQuery(query, requesterOf(member), { adoptPanel: !inRequest });
+    const result = await player.playQuery(query, requesterOf(member), { adoptPanel: !inRequest, next: options.next });
     rememberSongs(result.songs);
+    if (options.next && !result.started) return transientIf(inRequest, { embeds: [playNextEmbed(result)] });
     return replyFor(player, result.songs, result.started, result.playlistTitle, result.pendingCount ?? 0);
   } catch (error) {
     console.error("[music] failed", error);

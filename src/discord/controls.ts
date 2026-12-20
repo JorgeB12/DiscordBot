@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -29,6 +30,12 @@ export const CONTROL_IDS = {
 
 export const QUEUE_PAGE_PREFIX = "bemol:qpage:";
 
+/** Clave compartida por los botones y la caché, sin truncar URLs ni exponerlas. */
+export function songToken(id: string): string {
+  if (/^[\w-]{1,60}$/.test(id)) return id;
+  return `~${createHash("sha256").update(id).digest("base64url")}`;
+}
+
 /** Ids de los componentes de la biblioteca (playlists y favoritos). Los gestiona library.ts. */
 export const LIB_IDS = {
   prefix: "lib:",
@@ -57,13 +64,7 @@ export const LOOP_LABEL: Record<LoopMode, string> = {
 };
 
 /**
- * Panel de reproducción, en tres filas que caben en una línea cada una incluso
- * en ventanas estrechas o en móvil. Las etiquetas se mantienen cortas y de
- * longitud fija: si crecen, Discord parte la fila y algún botón queda huérfano.
- *
- *  ⏮ · ⏸ Pausa / ▶ Seguir · ⏭ Saltar · ⏹ Parar
- *  🔀 Mezclar · 🔁 Repetir · 📃 Cola
- *  ➕ Añadir · ❤️ Me gusta · 📋 Playlist
+ * Transporte y biblioteca en dos filas compactas. Parar queda lejos de saltar.
  */
 export function playerControls(options: {
   paused: boolean;
@@ -73,7 +74,6 @@ export function playerControls(options: {
   const pause = new ButtonBuilder()
     .setCustomId(CONTROL_IDS.pause)
     .setEmoji(options.paused ? "▶️" : "⏸️")
-    .setLabel(options.paused ? "Seguir" : "Pausa")
     .setStyle(options.paused ? ButtonStyle.Success : ButtonStyle.Primary);
 
   // El modo de repetición se ve en el emoji y el color; el texto no cambia para
@@ -81,7 +81,6 @@ export function playerControls(options: {
   const loop = new ButtonBuilder()
     .setCustomId(CONTROL_IDS.loop)
     .setEmoji(options.loop === "track" ? "🔂" : "🔁")
-    .setLabel("Repetir")
     .setStyle(options.loop === "off" ? ButtonStyle.Secondary : ButtonStyle.Primary);
 
   const transport = new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -94,33 +93,24 @@ export function playerControls(options: {
     new ButtonBuilder()
       .setCustomId(CONTROL_IDS.skip)
       .setEmoji("⏭️")
-      .setLabel("Saltar")
       .setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder()
-      .setCustomId(CONTROL_IDS.stop)
-      .setEmoji("⏹️")
-      .setLabel("Parar")
-      .setStyle(ButtonStyle.Danger),
-  );
-
-  const queueRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(CONTROL_IDS.shuffle)
       .setEmoji("🔀")
-      .setLabel("Mezclar")
       .setStyle(ButtonStyle.Secondary),
     loop,
-    queueButton(),
   );
 
   // Añadir y guardar: la biblioteca va ligada a quien pulsa.
   const library = new ActionRowBuilder<ButtonBuilder>().addComponents(
     addButton(),
-    new ButtonBuilder().setCustomId(LIB_IDS.favToggle).setEmoji("❤️").setLabel("Me gusta").setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId(LIB_IDS.savePanel).setEmoji("📋").setLabel("Playlist").setStyle(ButtonStyle.Secondary),
+    queueButton(),
+    new ButtonBuilder().setCustomId(LIB_IDS.favToggle).setEmoji("❤️").setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId(LIB_IDS.savePanel).setEmoji("📋").setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId(CONTROL_IDS.stop).setEmoji("⏹️").setStyle(ButtonStyle.Danger),
   );
 
-  return [transport, queueRow, library];
+  return [transport, library];
 }
 
 /** Botones cuando la cola se ha acabado: solo lo que tiene sentido hacer. */
@@ -237,7 +227,7 @@ export function searchControls(songs: Song[]): ActionRowBuilder<ButtonBuilder>[]
   const play = new ActionRowBuilder<ButtonBuilder>().addComponents(
     shown.map((song, index) =>
       new ButtonBuilder()
-        .setCustomId(`${LIB_IDS.searchPlay}${song.id.slice(0, 60)}`)
+        .setCustomId(`${LIB_IDS.searchPlay}${songToken(song.id)}:${index}`)
         .setLabel(`▶ ${index + 1}`)
         .setStyle(ButtonStyle.Primary),
     ),
@@ -245,7 +235,7 @@ export function searchControls(songs: Song[]): ActionRowBuilder<ButtonBuilder>[]
   const save = new ActionRowBuilder<ButtonBuilder>().addComponents(
     shown.map((song, index) =>
       new ButtonBuilder()
-        .setCustomId(`${LIB_IDS.saveSong}${song.id.slice(0, 60)}`)
+        .setCustomId(`${LIB_IDS.saveSong}${songToken(song.id)}:${index}`)
         .setLabel(`💾 ${index + 1}`)
         .setStyle(ButtonStyle.Secondary),
     ),

@@ -38,7 +38,7 @@ import {
   type LibrarySong,
   type Playlist,
 } from "../db/library.js";
-import { LIB_IDS } from "./controls.js";
+import { LIB_IDS, songToken } from "./controls.js";
 import { BEMOL_COLOR, MUTED_COLOR, OK_COLOR } from "./embeds.js";
 import { deliver, isGuildMember, playFor, playSongs, textChannelFrom } from "./playback.js";
 import { formatDuration, formatDurationWords } from "../util/time.js";
@@ -50,15 +50,16 @@ const RECENT_TTL_MS = 6 * 60 * 60_000;
 
 export function rememberSongs(songs: (Song | LibrarySong)[]): void {
   const now = Date.now();
-  for (const song of songs) recent.set(song.id, { song: "requestedBy" in song ? toLibrarySong(song) : song, at: now });
+  for (const song of songs) recent.set(songToken(song.id), { song: "requestedBy" in song ? toLibrarySong(song) : song, at: now });
   if (recent.size > 2000) {
     for (const [id, entry] of recent) if (now - entry.at > RECENT_TTL_MS) recent.delete(id);
   }
 }
 
-export function recallSong(id: string): LibrarySong | null {
-  for (const [key, entry] of recent) if (key.startsWith(id)) return entry.song;
-  return null;
+export function recallSong(token: string): LibrarySong | null {
+  // El sufijo distingue resultados repetidos en un mismo mensaje.
+  const entry = recent.get(token.replace(/:[0-4]$/, ""));
+  return entry && Date.now() - entry.at <= RECENT_TTL_MS ? entry.song : null;
 }
 
 /* ───────────── Guardado en curso: qué eligió guardar cada usuario ───────────── */
@@ -671,7 +672,7 @@ function scopeButtons(total: number): ActionRowBuilder<ButtonBuilder> {
 function saveSelect(userId: string, token: string): ActionRowBuilder<StringSelectMenuBuilder> {
   const playlists = listPlaylists(userId).slice(0, 23);
   const menu = new StringSelectMenuBuilder()
-    .setCustomId(`${LIB_IDS.saveSelect}${token.slice(0, 60)}`)
+    .setCustomId(`${LIB_IDS.saveSelect}${token === PENDING ? PENDING : songToken(token)}`)
     .setPlaceholder("Elige favoritas o una playlist")
     .addOptions(
       new StringSelectMenuOptionBuilder().setLabel("Favoritas").setEmoji("❤️").setValue("fav"),

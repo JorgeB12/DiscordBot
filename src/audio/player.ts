@@ -24,7 +24,8 @@ import {
 import { deleteSession, saveSession, type SessionSnapshot } from "../db/sessions.js";
 import { getMusicTextChannel } from "../discord/channels.js";
 import { isDj, listeners } from "../discord/permissions.js";
-import { errorEmbed, farewellEmbed, panelMovedEmbed, playerPanel } from "../discord/embeds.js";
+import { errorEmbed, farewellEmbed, panelMovedEmbed, panelNotice, playerPanel } from "../discord/embeds.js";
+import { editPlayerPanel } from "../discord/cover.js";
 import { musicEmoji, setVoiceStatus, statusText } from "../discord/voiceStatus.js";
 import { isRequestChannel, requestChannelIdOf, setRequestHeaderIdle, updateRequestHeader } from "../discord/requestChannel.js";
 import {
@@ -36,8 +37,23 @@ import {
   type TrackStream,
 } from "./musicPlayer.js";
 import type { LoopMode } from "./types.js";
-import { relatedSongs } from "./autoplay.js";
+import { fetchMix } from "./autoplay.js";
+import { historyFor, type PlayHistory } from "./history.js";
+import { findDuplicate, moveInQueue, splitDuplicates } from "./queueTools.js";
+import { SleepTimer } from "./sleepTimer.js";
+import { planAutoplay } from "./smartAutoplay.js";
+import { formatDurationWords } from "../util/time.js";
 import { waitForStatus } from "./waitForStatus.js";
+import { playClipOnConnection } from "./socialQuizClip.js";
+import {
+  socialAfterEnqueue,
+  socialFilterEnqueue,
+  socialPlayerDestroyed,
+  socialQueueChanged,
+  socialTrackEnded,
+  socialTrackStarted,
+  type SocialPlayerContext,
+} from "../social/socialHooks.js";
 
 type PlayerOptions = {
   channel: VoiceBasedChannel;
@@ -51,6 +67,17 @@ export type PlayResult = {
   playlistTitle?: string;
   /** Canciones de una lista externa que siguen importándose en segundo plano. */
   pendingCount?: number;
+  /** Canciones descartadas por estar ya sonando o en la cola. */
+  duplicates?: number;
+  /** Con `next`: canciones que ya estaban en la cola y se subieron al principio. */
+  moved?: number;
+};
+
+export type EnqueueOptions = {
+  /** Poner al principio de la cola (suena justo después de la actual). */
+  next?: boolean;
+  /** Descartar las que ya suenan o están en la cola. */
+  dedupe?: boolean;
 };
 
 export type LeaveReason = "idle" | "empty" | "manual" | "moved" | "disconnected" | "shutdown";
@@ -94,6 +121,9 @@ export class GuildPlayer {
   private lastFallbackAt = 0;
   /** Canciones seguidas que terminaron casi al instante sin que nadie las saltara. */
   private consecutiveFailures = 0;
+  /** La canción actual terminó por un skip pedido (no por /stop ni "anterior"). */
+  private userSkipped = false;
+  readonly sleepTimer = new SleepTimer(() => void this.onSleep());
 
   current: Song | null = null;
   readonly queue: Song[] = [];
@@ -274,9 +304,51 @@ export class GuildPlayer {
     return this.player.state.resource.playbackDuration;
   }
 
+  /** Historial consultable del servidor (sobrevive a salir y volver al canal). */
+  get playHistory(): PlayHistory {
+    return historyFor(this.guildId);
+  }
+
   /** ¿Lo que suena es la emisora de fondo del modo 24/7? */
   get playingFallbackRadio(): boolean {
     return this.current?.kind === "stream" && this.current.via === FALLBACK_MARK;
+  }
+
+  /**
+   * Wrapped: la canción cortada por /stop o al salir del canal también cuenta.
+   * Hay que llamarlo antes de vaciar `current`: después, onTrackEnd ya no la ve
+   * (y por eso tampoco se apunta dos veces).
+   */
+  private recordSocialCutoff(): void {
+    const song = this.current;
+    if (!song || this.player.state.status === AudioPlayerStatus.Idle) return;
+    socialTrackEnded(this.socialContext(), song, this.player.state.resource.playbackDuration);
+  }
+
+  /** Lo que necesitan los ganchos sociales (Bemol 3.0). */
+  private socialContext(): SocialPlayerContext {
+    return { guildId: this.guildId, queue: this.queue, listenerIds: () => listeners(this.voiceChannel).map((member) => member.id) };
+  }
+
+  /**
+   * Suena un fragmento (quiz) con un reproductor aparte, sin tocar la cola ni
+   * la canción actual; al acabar vuelve a conectar el reproductor principal.
+   */
+  async playOverlay(stream: TrackStream, maxMs: number, signal?: AbortSignal): Promise<void> {
+    if (this.destroyed) {
+      stream.destroy();
+      return;
+    }
+    const resume = this.playing && !this.paused;
+    if (resume) this.player.pause(true);
+    try {
+      await playClipOnConnection(this.connection, stream, maxMs, signal);
+    } finally {
+      if (!this.destroyed && this.connection.state.status !== VoiceConnectionStatus.Destroyed) {
+        this.connection.subscribe(this.player);
+        if (resume) this.player.unpause();
+      }
+    }
   }
 
   get queueDurationMs(): number {
@@ -308,13 +380,13 @@ export class GuildPlayer {
   async playQuery(
     query: string,
     requestedBy: Requester,
-    options: { adoptPanel?: boolean } = {},
+    options: { adoptPanel?: boolean; next?: boolean } = {},
   ): Promise<PlayResult> {
     const { songs, playlistTitle, pending, pendingCount } = await resolveTracks(query, requestedBy);
     const willStart = !this.current && !this.playing;
     if (options.adoptPanel && willStart) this.expectAdoption();
     try {
-      const result = await this.enqueue(songs, playlistTitle);
+      const result = await this.enqueue(songs, playlistTitle, { next: options.next, dedupe: true });
       if (pending) void this.importInBackground(pending);
       return { ...result, pendingCount };
     } catch (error) {
@@ -330,7 +402,8 @@ export class GuildPlayer {
         if (this.destroyed) return;
         const room = config.maxQueue - this.queue.length - (this.current ? 1 : 0);
         if (room <= 0) return;
-        this.queue.push(...batch.slice(0, room));
+        this.queue.push(...splitDuplicates(batch, this.current, this.queue).fresh.slice(0, room));
+        socialQueueChanged(this);
         if (!this.current && !this.playing) await this.playNext();
         else void this.refreshPanel();
       }
@@ -340,11 +413,11 @@ export class GuildPlayer {
   }
 
   /** Como `playQuery`, pero con canciones ya resueltas (playlists guardadas, favoritos…). */
-  async playSongs(songs: Song[], options: { adoptPanel?: boolean } = {}): Promise<PlayResult> {
+  async playSongs(songs: Song[], options: { adoptPanel?: boolean; next?: boolean } = {}): Promise<PlayResult> {
     const willStart = !this.current && !this.playing;
     if (options.adoptPanel && willStart) this.expectAdoption();
     try {
-      return await this.enqueue(songs);
+      return await this.enqueue(songs, undefined, { next: options.next, dedupe: true });
     } catch (error) {
       this.cancelAdoption();
       throw error;
@@ -369,9 +442,29 @@ export class GuildPlayer {
     await this.refreshPanel();
   }
 
-  async enqueue(songs: Song[], playlistTitle?: string): Promise<PlayResult> {
+  async enqueue(songs: Song[], playlistTitle?: string, options: EnqueueOptions = {}): Promise<PlayResult> {
     if (!songs.length) {
       throw new Error("No encontré canciones para poner.");
+    }
+    // Bemol 3.0: límites del modo fiesta y cola bloqueada durante un quiz.
+    songs = socialFilterEnqueue(this.socialContext(), songs);
+
+    let incoming = songs;
+    let duplicates = 0;
+    let moved: Song[] = [];
+    if (options.dedupe) {
+      const split = splitDuplicates(songs, this.current, this.queue);
+      duplicates = split.duplicates.length;
+      // Con "reproducir siguiente", lo que ya estaba en cola se sube al principio en vez de duplicarse.
+      if (options.next) moved = this.bringToFront(split.duplicates);
+      incoming = split.fresh;
+      if (!incoming.length) {
+        if (moved.length) {
+          void this.refreshPanel();
+          return { started: false, songs: moved, playlistTitle, duplicates, moved: moved.length };
+        }
+        throw new Error(this.duplicateMessage(songs));
+      }
     }
 
     const room = config.maxQueue - this.queue.length - (this.current ? 1 : 0);
@@ -379,16 +472,21 @@ export class GuildPlayer {
       throw new Error(`La cola está llena (${config.maxQueue} canciones).`);
     }
 
-    const accepted = songs.slice(0, room);
+    const accepted = incoming.slice(0, room);
     const alreadyActive = Boolean(this.current) || this.playing;
-    this.queue.push(...accepted);
+    if (options.next) this.queue.splice(moved.length, 0, ...accepted);
+    else this.queue.push(...accepted);
     this.clearIdle();
+    socialAfterEnqueue(this.socialContext());
+    const extra = { duplicates: duplicates || undefined, moved: moved.length || undefined };
+    // Con `next`, las subidas van delante en el resultado, igual que en la cola.
+    const placed = [...moved, ...accepted];
 
     // La emisora de fondo del modo 24/7 no tiene fin: si alguien pide música, le cede el paso.
     if (alreadyActive && this.playingFallbackRadio) {
       this.skipRequested = true;
       this.player.stop(true);
-      return { started: true, songs: accepted, playlistTitle };
+      return { started: true, songs: placed, playlistTitle, ...extra };
     }
 
     if (!alreadyActive) {
@@ -397,7 +495,27 @@ export class GuildPlayer {
       await this.refreshPanel();
     }
 
-    return { started: !alreadyActive, songs: accepted, playlistTitle };
+    return { started: !alreadyActive, songs: placed, playlistTitle, ...extra };
+  }
+
+  /** Sube al principio de la cola, en su orden, las canciones dadas que ya estaban en ella. */
+  private bringToFront(songs: Song[]): Song[] {
+    const found: Song[] = [];
+    for (const song of songs) {
+      const hit = findDuplicate(song, null, this.queue);
+      if (!hit || found.includes(this.queue[hit.position - 1]!)) continue;
+      found.push(this.queue.splice(hit.position - 1, 1)[0]!);
+    }
+    this.queue.unshift(...found);
+    return found;
+  }
+
+  private duplicateMessage(songs: Song[]): string {
+    if (songs.length > 1) return "Todas esas canciones ya están sonando o en la cola.";
+    const song = songs[0]!;
+    const hit = findDuplicate(song, this.current, this.queue);
+    if (hit && !hit.inQueue) return `**${song.title}** ya está sonando.`;
+    return `**${song.title}** ya está en la cola (posición ${hit?.position ?? "?"}).`;
   }
 
   /**
@@ -441,6 +559,7 @@ export class GuildPlayer {
     const extra = Math.min(Math.max(0, count - 1), this.queue.length);
     if (extra) this.queue.splice(0, extra);
     this.skipRequested = true;
+    this.userSkipped = true;
     this.player.stop(true);
     if (extra) return `Salté ${extra + 1} canciones.`;
     return skipped ? `Salté **${skipped}**.` : "Siguiente.";
@@ -459,6 +578,11 @@ export class GuildPlayer {
 
   stop(): string {
     if (!this.current && this.queue.length === 0) return "No hay música sonando.";
+    const heard = this.playbackPositionMs;
+    if (this.current && !this.playingFallbackRadio && heard >= FAILED_TRACK_MS) {
+      this.playHistory.record(this.current, { playedMs: heard, skipped: false });
+    }
+    this.recordSocialCutoff();
     this.queue.length = 0;
     this.current = null;
     this.skipRequested = true;
@@ -541,6 +665,44 @@ export class GuildPlayer {
     return `Limpié ${count} canciones de la cola.`;
   }
 
+  /* ───────── Bemol 2.5: mover en cola, temporizador para dormir ───────── */
+
+  /** Mueve una canción de la cola de `from` a `to` (posiciones como en /cola). */
+  move(from: number, to: number): string {
+    const song = moveInQueue(this.queue, from, to);
+    if (!song) return "Esa posición no existe en la cola.";
+    void this.refreshPanel();
+    return `Moví **${song.title}** a la posición ${this.queue.indexOf(song) + 1}.`;
+  }
+
+  setSleepTimer(ms: number): string {
+    const delay = this.sleepTimer.start(ms);
+    return `😴 Paro la música y me salgo en **${formatDurationWords(delay)}**.`;
+  }
+
+  sleepAtEndOfTrack(): string {
+    if (!this.current) return "No hay música sonando.";
+    this.sleepTimer.atEndOfTrack();
+    return `😴 Paro la música y me salgo al acabar **${this.current.title}**.`;
+  }
+
+  cancelSleep(): string {
+    return this.sleepTimer.cancel() ? "Temporizador para dormir cancelado." : "No había ningún temporizador puesto.";
+  }
+
+  sleepStatus(): string {
+    const status = this.sleepTimer.status;
+    if (status.mode === "timer") return `😴 Me salgo en **${formatDurationWords(this.sleepTimer.remainingMs)}**.`;
+    if (status.mode === "endOfTrack") return "😴 Me salgo al acabar la canción actual.";
+    return "No hay ningún temporizador puesto.";
+  }
+
+  private async onSleep(): Promise<void> {
+    if (this.destroyed) return;
+    console.log(`[sleep] temporizador cumplido en ${this.guildName}: me salgo`);
+    await this.destroy("manual");
+  }
+
   onChannelEmpty(): void {
     if (this.emptyTimer) return;
     const settings = getGuildSettings(this.guildId);
@@ -604,7 +766,10 @@ export class GuildPlayer {
   async destroy(reason: LeaveReason = "manual"): Promise<void> {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.recordSocialCutoff();
+    socialPlayerDestroyed(this.guildId);
     this.clearIdle();
+    this.sleepTimer.cancel();
     this.cancelAdoption();
     this.stopPanelLoop();
     this.onChannelOccupied();
@@ -627,7 +792,7 @@ export class GuildPlayer {
     const panel = this.panel;
     this.panel = null;
     if (panel) {
-      await panel.edit({ embeds: [farewell], components: [] }).catch(() => undefined);
+      await panel.edit(panelNotice(farewell)).catch(() => undefined);
     }
     // El panel fijo del canal de música vuelve a las instrucciones.
     if (requestChannelIdOf(this.guildId)) await setRequestHeaderIdle(this.guild);
@@ -656,6 +821,10 @@ export class GuildPlayer {
 
     const wasSkip = this.skipRequested;
     this.skipRequested = false;
+    const userSkipped = this.userSkipped;
+    this.userSkipped = false;
+    // Wrapped (solo para quien lo activó): cuenta lo que de verdad sonó.
+    if (finished) socialTrackEnded(this.socialContext(), finished, playedMs);
 
     // Si YouTube no entrega el audio, la canción "termina" al instante y pasaríamos
     // por toda la cola sin que suene nada. Tras varios fallos seguidos, paramos y avisamos.
@@ -675,9 +844,17 @@ export class GuildPlayer {
     } else if (finished) {
       this.history.push(finished);
       if (this.history.length > 25) this.history.shift();
+      if (playedMs >= FAILED_TRACK_MS || userSkipped) {
+        this.playHistory.record(finished, { playedMs, skipped: userSkipped });
+      }
       if (!wasSkip && this.loopMode === "queue") {
         this.queue.push(finished);
       }
+    }
+
+    if (finished && this.sleepTimer.takeEndOfTrack()) {
+      await this.onSleep();
+      return;
     }
 
     this.current = null;
@@ -725,6 +902,7 @@ export class GuildPlayer {
         this.clearIdle();
         this.startPanelLoop();
         console.log(`[music] playing ${song.title}`);
+        socialTrackStarted(this.socialContext(), song);
         void this.syncVoiceStatus();
         await this.refreshPanel({ bump: true });
         return;
@@ -735,19 +913,16 @@ export class GuildPlayer {
       }
     }
 
-    // Autoplay: si el servidor lo tiene activado, seguimos con canciones parecidas a la última.
+    // Autoplay: si el servidor lo tiene activado, seguimos con canciones parecidas a las que gustaron,
+    // sin repetir las recientes ni las saltadas y variando de artista.
     if (!this.destroyed && !this.stopRequested && getGuildSettings(this.guildId).autoplay) {
-      const seed = this.history[this.history.length - 1];
-      if (seed && !seed.kind) {
-        const exclude = new Set([...this.history.map((song) => song.id)]);
-        const picks = await relatedSongs(seed, exclude, 3);
-        if (picks.length && !this.destroyed && !this.queue.length) {
-          const requester = { id: "", name: "Autoplay" };
-          this.queue.push(...picks.map((pick) => ({ ...pick, requestedBy: requester })));
-          console.log(`[autoplay] +${picks.length} parecidas a ${seed.title}`);
-          await this.playNext();
-          return;
-        }
+      const picks = await planAutoplay({ history: this.playHistory, current: null, queue: this.queue, limit: 3, fetchMix });
+      if (picks.length && !this.destroyed && !this.queue.length && !this.stopRequested) {
+        const requester = { id: "", name: "Autoplay" };
+        this.queue.push(...picks.map((pick) => ({ ...pick, requestedBy: requester })));
+        console.log(`[autoplay] +${picks.length}: ${picks.map((pick) => pick.title).join(" | ")}`);
+        await this.playNext();
+        return;
       }
     }
     if (!this.destroyed && !this.stopRequested && (await this.playFallbackRadio())) return;
@@ -843,14 +1018,14 @@ export class GuildPlayer {
     // El canal de música tiene un panel fijo que refleja siempre lo que suena,
     // se haya pedido la música desde donde sea.
     const requestId = requestChannelIdOf(this.guildId);
-    if (requestId) void updateRequestHeader(this.guild, payload);
+    if (requestId) void updateRequestHeader(this.guild, this);
 
     if (requestId && channel.id === requestId) {
       // Aquí el panel es ese mensaje fijo: no publicamos otro ni lo movemos.
       const stray = this.panel;
       this.panel = null;
       if (stray && stray.channelId !== requestId) {
-        await stray.edit({ embeds: [panelMovedEmbed(channel.id)], components: [] }).catch(() => undefined);
+        await stray.edit(panelNotice(panelMovedEmbed(channel.id))).catch(() => undefined);
       } else if (stray && stray.id !== getGuildSettings(this.guildId).requestPanelMessageId) {
         await stray.delete().catch(() => undefined);
       }
@@ -863,12 +1038,13 @@ export class GuildPlayer {
       // publicamos el panel donde toca.
       const old = this.panel;
       this.panel = null;
-      await old.edit({ embeds: [panelMovedEmbed(channel.id)], components: [] }).catch(() => undefined);
+      await old.edit(panelNotice(panelMovedEmbed(channel.id))).catch(() => undefined);
     } else if (this.panel) {
       const buried = Boolean(options.bump && channel.lastMessageId && channel.lastMessageId !== this.panel.id);
       if (!buried) {
         try {
-          await this.panel.edit(payload);
+          const updated = await editPlayerPanel(this.panel, this);
+          if (this.panel?.id === updated.id) this.panel = updated;
           return;
         } catch {
           this.panel = null;
@@ -882,5 +1058,6 @@ export class GuildPlayer {
 
     if (!this.current || this.adoptionPending) return;
     this.panel = await channel.send(payload).catch(() => null);
+    if (this.panel) void this.refreshPanel();
   }
 }

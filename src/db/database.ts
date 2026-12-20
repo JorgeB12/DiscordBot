@@ -13,10 +13,17 @@ const DB_PATH = path.join(DB_DIR, "bemol.db");
 
 let db: DatabaseSync | null = null;
 
+/** `BEMOL_DB_PATH` permite otra ruta (o `:memory:`), p. ej. en los tests. */
+function dbPath(): string {
+  const custom = process.env.BEMOL_DB_PATH?.trim();
+  if (custom) return custom;
+  mkdirSync(DB_DIR, { recursive: true });
+  return DB_PATH;
+}
+
 export function getDb(): DatabaseSync {
   if (db) return db;
-  mkdirSync(DB_DIR, { recursive: true });
-  db = new DatabaseSync(DB_PATH);
+  db = new DatabaseSync(dbPath());
   db.exec("PRAGMA journal_mode = WAL");
   db.exec("PRAGMA busy_timeout = 3000");
   migrate(db);

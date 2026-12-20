@@ -7,6 +7,7 @@ import { ensureFfmpegOnPath } from "./audio/ffmpeg.js";
 import { config } from "./config.js";
 import { closeDb } from "./db/database.js";
 import { ensureAllRequestHeaders, startRequestSweeper } from "./discord/requestChannel.js";
+import { initSocial } from "./social/socialHandlers.js";
 import {
   handleInteraction,
   handleMessage,
@@ -40,6 +41,7 @@ async function main(): Promise<void> {
     await registerSlashCommands();
     await ensureAllRequestHeaders(ready).catch((error) => console.error("[canal de música] no pude preparar el panel", error));
     startRequestSweeper(ready);
+    initSocial(ready);
     await restoreSessions(ready).catch((error) => console.error("[session] restore failed", error));
   });
 
