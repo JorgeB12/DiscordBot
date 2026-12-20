@@ -99,7 +99,7 @@ test("QA panel V2: controles únicos, límites Discord y sin embeds/content", ()
   const payload = playerPanel(makePlayer());
   const root = assertValidV2Payload(payload);
   const rows = (root.components ?? []).filter((c) => c.type === ComponentType.ActionRow);
-  assert.deepEqual(rows.map((r) => (r.components ?? []).length), [5, 5]);
+  assert.deepEqual(rows.map((r) => (r.components ?? []).length), [5, 4]);
   const ids = collectCustomIds(root);
   for (const expected of [
     CONTROL_IDS.previous,
@@ -110,7 +110,6 @@ test("QA panel V2: controles únicos, límites Discord y sin embeds/content", ()
     CONTROL_IDS.add,
     CONTROL_IDS.queue,
     LIB_IDS.favToggle,
-    LIB_IDS.savePanel,
     CONTROL_IDS.stop,
   ]) {
     assert.ok(ids.includes(expected), `Missing control ${expected}`);
@@ -206,7 +205,7 @@ test("QA panel V2: editPlayerPanel reutiliza adjunto existente y degrada sin Att
   const calls: unknown[] = [];
   const reusedMsg = {
     id: "msg1",
-    attachments: [{ name: "bemol-dQw4w9WgXcQ.jpg", url: "https://cdn.example/bemol-dQw4w9WgXcQ.jpg" }],
+    attachments: [{ name: "bemol2-dQw4w9WgXcQ.jpg", url: "https://cdn.example/bemol-dQw4w9WgXcQ.jpg" }],
     guild: { members: { me: { id: "bot" } } },
     channel: { permissionsFor: () => ({ has: () => true }) },
     edit: async (p: unknown) => {
@@ -248,6 +247,7 @@ test("QA controles de cola: paginación, IDs únicos y límite de 25 opciones", 
   assert.ok(idsP1.includes(`${"bemol:qpage:"}0`));
   assert.ok(idsP1.includes(`${"bemol:qpage:"}info`));
   assert.ok(idsP1.includes(`${"bemol:qpage:"}2`));
+  assert.ok(idsP1.includes(LIB_IDS.savePanel), "guardar en playlist vive en la vista de cola");
 
   // Verifica que el select trunca a 25 opciones y valores/labels <= 100 chars.
   const rowsMany = queueControls(1, 1, songs);
@@ -324,6 +324,8 @@ test("QA utilidades de tiempo y estado de canal de voz", () => {
   assert.match(progressBar(-5000, 100_000, 10), /^`0:00 ●─{10} 1:40`$/);
 
   assert.equal(trackLabel(makeSong({ title: "Bad Bunny - Tití Me Preguntó (Official Video)", author: "BadBunnyVEVO" })), "Tití Me Preguntó - Bad Bunny");
+  assert.equal(trackLabel(makeSong({ title: "Bohemian Rhapsody - Remastered 2011", author: "Queen" })), "Bohemian Rhapsody - Remastered 2011 - Queen");
+  assert.equal(trackLabel(makeSong({ title: "Jaheim - Put That Woman First (Official Music Video) | Warner Records", author: "Warner Records" })), "Put That Woman First - Jaheim");
   assert.equal(trackLabel(makeSong({ title: "Groove Salad", kind: "stream" })), "📻 Groove Salad");
   assert.match(statusText(makeSong({ title: "Tema" }), true), /^⏸ /);
   assert.ok(statusText(makeSong({ title: "x".repeat(800) }), false).length <= 500);

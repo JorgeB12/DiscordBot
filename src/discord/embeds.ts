@@ -3,6 +3,7 @@ import type { GuildPlayer, LeaveReason } from "../audio/player.js";
 import { artworkUrl, type Song } from "../audio/musicPlayer.js";
 import { config } from "../config.js";
 import { LOOP_LABEL, idleControls, playerControls } from "./controls.js";
+import { trackParts } from "./voiceStatus.js";
 import { formatDuration, formatDurationWords, progressBar } from "../util/time.js";
 
 export const BEMOL_COLOR = 0x8b5cf6; // violeta, a juego con el avatar
@@ -75,6 +76,18 @@ export function stalePanelEmbed(): EmbedBuilder {
     .setDescription("Este panel ya no está activo. El panel actual está más abajo; si no lo ves, usa `/sonando`.");
 }
 
+/**
+ * Texto para dibujar en la portada, o null si la fuente no tiene esas letras
+ * (japonés, cirílico, árabe...): entonces el título va como texto de Discord.
+ */
+export function coverText(song: Song): { title: string; artist: string } | null {
+  const clean = (value: string) => value.replace(/[\p{Extended_Pictographic}\u200d\ufe0f]/gu, "").replace(/\s+/g, " ").trim();
+  const parts = trackParts(song);
+  const title = clean(parts.title);
+  const artist = clean(parts.artist);
+  return title && /^[\u0020-\u024f\u2010-\u2026\u20ac\u2122]*$/.test(title + artist) ? { title, artist } : null;
+}
+
 export function playerPanel(player: GuildPlayer, banner?: string) {
   const song = player.current;
   if (!song) return panelNotice(idleEmbed(player), true);
@@ -83,27 +96,37 @@ export function playerPanel(player: GuildPlayer, banner?: string) {
   const panel = new ContainerBuilder().setAccentColor(player.paused ? PAUSED_COLOR : BEMOL_COLOR);
   panel.addTextDisplayComponents(t => t.setContent(`-# ♭  BEMOL   /   ${state}`));
   const art = artworkUrl(song);
-  const title = escapeMd(song.title.slice(0, 100));
-  const link = /^https?:\/\//i.test(song.url) && song.url.length < 600
-    ? `[${title}](<${song.url.replace(/[<>]/g, encodeURIComponent)}>)` : title;
-  const heading = `### ${link}\n${escapeMd(song.author || "Audio")}  ·  ${mention(song.requestedBy)}`;
+  const parts = trackParts(song);
+  const linkTo = (label: string) => /^https?:\/\//i.test(song.url) && song.url.length < 600
+    ? `[${label}](<${song.url.replace(/[<>]/g, encodeURIComponent)}>)` : null;
+  const title = escapeMd(parts.title.slice(0, 100));
+  const heading = `### ${linkTo(title) ?? title}\n${escapeMd(parts.artist || "Audio")}  ·  ${mention(song.requestedBy)}`;
+  // La portada ya lleva título y artista: debajo solo el enlace y quién la pidió.
+  const titleInBanner = Boolean(banner && coverText(song));
   if (banner) {
     panel.addMediaGalleryComponents(g => g.addItems(i => i.setURL(banner).setDescription(song.title.slice(0, 256))));
   }
   if (!banner && art && /^https?:\/\//i.test(art) && art.length < 2048) {
     panel.addSectionComponents(new SectionBuilder().addTextDisplayComponents(t => t.setContent(heading))
       .setThumbnailAccessory(t => t.setURL(art)));
-  } else panel.addTextDisplayComponents(t => t.setContent(heading));
+  } else if (!titleInBanner) panel.addTextDisplayComponents(t => t.setContent(heading));
   const source = sourceLine(song)?.replace("**Fuente** ", "");
   const progress = live ? "📻  Señal en directo" : progressBar(player.playbackPositionMs, song.durationMs, 16);
-  panel.addTextDisplayComponents(t => t.setContent(`${progress}\n-# ${statusLine(player, source)}`));
+  panel.addTextDisplayComponents(t => t.setContent(`${progress}\n-# ${[
+    ...(titleInBanner ? [linkTo("Abrir en YouTube"), mention(song.requestedBy)] : []),
+    statusLine(player, source),
+  ].filter(Boolean).join("  ·  ")}`));
   panel.addActionRowComponents(...playerControls({
     paused: player.paused, loop: player.loop, hasPrevious: player.history.length > 0,
   }));
   if (player.queue.length) {
     panel.addSeparatorComponents(s => s);
-    const preview = player.queue.slice(0, 3).map((item, i) =>
-      `\`0${i + 1}\`  ${escapeMd(item.title.slice(0, 48))}${item.title.length > 48 ? "…" : ""}  ·  \`${formatDuration(item.durationMs)}\``);
+    const short = (value: string, max: number) => escapeMd(value.length > max ? `${value.slice(0, max).trimEnd()}…` : value);
+    const preview = player.queue.slice(0, 3).map((item, i) => {
+      const { title: name, artist } = trackParts(item);
+      return [`\`0${i + 1}\`  **${short(name, 40)}**`, artist && short(artist, 24), `\`${formatDuration(item.durationMs)}\``]
+        .filter(Boolean).join("  ·  ");
+    });
     panel.addTextDisplayComponents(t => t.setContent(`-# A CONTINUACIÓN   /   ${queueSummary(player)}\n${preview.join("\n")}`));
   }
   return panelPayload(panel);
@@ -315,8 +338,8 @@ export function helpEmbed(wakeWord: string): EmbedBuilder {
         value: [
           "`/playlist crear` · `añadir` · `ver` · `reproducir` · `quitar` · `eliminar` · `compartir` · `lista`",
           "`/like` y el botón **❤️** del panel guardan en favoritas · `/favoritos ver` · `reproducir`",
-          "Botón **📋** del panel: guarda la que suena o toda la cola (un álbum entero, por ejemplo)",
-          "También **💾** en `/buscar` y **Guardar como playlist** en la vista de cola",
+          "Botón **Cola** → **💾 Guardar en playlist**: guarda la que suena o toda la cola (un álbum entero, por ejemplo)",
+          "También **💾** en `/buscar`",
         ].join("\n"),
       },
       {
@@ -389,7 +412,8 @@ function queueSummary(player: GuildPlayer): string {
 }
 
 function statusLine(player: GuildPlayer, extra?: string): string {
-  return [`Repetir: ${LOOP_LABEL[player.loop]}`, `Volumen: ${player.volumePercent}%`, extra ?? null]
+  // "Repetir: No" no aporta nada: solo se dice cuando está activo.
+  return [player.loop === "off" ? null : `Repetir: ${LOOP_LABEL[player.loop]}`, `Volumen: ${player.volumePercent}%`, extra ?? null]
     .filter((part) => part !== null)
     .join("  ·  ");
 }

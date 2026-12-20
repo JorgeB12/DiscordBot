@@ -67,23 +67,23 @@ En desarrollo, con recarga automática: `npm run dev`.
 Métete a un canal de voz y pide una canción. Bemol responde con el panel de reproducción:
 
 ```
-▶ Sonando ahora                       ┌────────┐
-Tití Me Preguntó                      │ carátula│
-Bad Bunny - Topic                     └────────┘
-██████░░░░░░ 1:12 / 4:03
+♭ BEMOL / ▶ SONANDO
+┌───────────────────────────────────────┐
+│ [miniatura]   Tití Me Preguntó        │
+│               Bad Bunny               │
+└───────────────────────────────────────┘
+1:12 ━━━━━●─────────── 4:03
+Abrir en YouTube · @usuario · Volumen: 50%
 
-Pedida por @usuario
-En cola 3 canciones · 12 min
-Siguiente Moscow Mule 4:05
-Repetir: No · Volumen: 50% · Se actualiza cada 12 s
+[⏮] [⏸] [⏭] [🔀] [🔁]
+[➕ Añadir] [Cola] [♥] [⏹]
 
-[⏮] [⏸ Pausa] [⏭ Saltar] [⏹ Parar]
-[🔀 Mezclar] [🔁 Repetir] [📃 Cola]
-[➕ Añadir] [❤️ Me gusta] [📋 Playlist]
+A CONTINUACIÓN / 3 canciones · 12 min
+01 Moscow Mule · Bad Bunny · 4:05
 ```
 
 - El panel aparece en el chat desde el que pediste la música y se mueve al final del canal cuando empieza una canción, para que no se pierda entre la conversación.
-- **📃 Cola** abre la lista con paginación y un menú para quitar canciones sin contar posiciones.
+- **Cola** abre la lista con paginación, **💾 Guardar en playlist** y un menú para quitar canciones sin contar posiciones.
 - `/sonando` vuelve a traer el panel al canal donde lo escribas.
 
 ### Comandos
@@ -141,7 +141,7 @@ Cada usuario tiene su biblioteca, ligada a su cuenta, no al servidor: funciona e
 
 Los nombres de playlist se autocompletan al escribir.
 
-El botón **📋 A playlist** del panel guarda sin escribir comandos. Si solo suena una canción, va directo al menú de destino. Si además hay cola, pregunta antes si guardas **🎵 Solo la que suena** o **📃 Toda la cola**, y con eso puedes meter un álbum entero de Spotify en una playlist de una vez. El destino puede ser tus favoritas, una playlist que ya tengas o una nueva. Los botones **💾** de `/buscar` y **Guardar como playlist** de la vista de cola llevan al mismo menú.
+El botón **💾 Guardar en playlist** de la vista de cola guarda sin escribir comandos. Si solo suena una canción, va directo al menú de destino. Si además hay cola, pregunta antes si guardas **🎵 Solo la que suena** o **📃 Toda la cola**, y con eso puedes meter un álbum entero de Spotify en una playlist de una vez. El destino puede ser tus favoritas, una playlist que ya tengas o una nueva. Los botones **💾** de `/buscar` llevan al mismo menú.
 
 `/buscar` muestra cinco resultados con dos filas de botones: **▶ 1–5** para ponerlos y **💾 1–5** para guardarlos sin reproducir.
 

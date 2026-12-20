@@ -52,22 +52,32 @@ export function statusText(song: Song, paused: boolean): string {
   return `${prefix} ${trackLabel(song)}`.trim().slice(0, MAX_STATUS);
 }
 
-export function trackLabel(song: Song): string {
-  if (song.kind === "stream") return `📻 ${song.title}`.slice(0, 120);
+/** Lo que va tras el guion cuando es una versión y no el nombre de la canción ("Tema - Remastered 2011"). */
+const VERSION_SUFFIX = /^((\d{4}\s+)?remaster|live\b|en vivo\b|ac[uú]stic|acoustic|remix\b|radio edit|single version)/i;
+
+/** Separa canción y artista de un título de YouTube. Si no tiene guion, el artista es el canal. */
+export function trackParts(song: Song): { title: string; artist: string } {
+  if (song.kind === "stream") return { title: song.title, artist: song.author };
   let title = song.title
     .replace(/[([【][^)\]】]*(official|oficial|audio|video|lyric|letra|visuali[sz]er|hd|hq|4k|remaster)[^)\]】]*[)\]】]/gi, "")
     .replace(/\s*\|\s*(official|oficial|audio|video|lyrics?|letra).*$/i, "")
     .replace(/\s{2,}/g, " ")
-    .trim();
+    .trim() || song.title;
   const channel = song.author.replace(/\s*-\s*topic$/i, "").replace(/vevo$/i, "").trim();
+  // "... | Warner Records": el nombre del canal repetido al final no es parte del título.
+  const bar = title.lastIndexOf("|");
+  if (bar > 0 && title.slice(bar + 1).trim().toLowerCase() === channel.toLowerCase()) title = title.slice(0, bar).trim();
 
-  // "Artista - Canción" → "Canción - Artista" (como Rythm). Si no hay guion, añadimos el canal.
   const split = title.match(/^(.{1,60}?)\s+[-–—]\s+(.+)$/);
-  if (split) {
-    const [, left, right] = split;
-    return `${right!.trim()} - ${left!.trim()}`;
-  }
-  return channel && !title.toLowerCase().includes(channel.toLowerCase()) ? `${title} - ${channel}` : title;
+  if (split && !VERSION_SUFFIX.test(split[2]!.trim())) return { title: split[2]!.trim(), artist: split[1]!.trim() };
+  return { title, artist: channel };
+}
+
+/** "Canción - Artista" (como Rythm). */
+export function trackLabel(song: Song): string {
+  if (song.kind === "stream") return `📻 ${song.title}`.slice(0, 120);
+  const { title, artist } = trackParts(song);
+  return artist && !title.toLowerCase().includes(artist.toLowerCase()) ? `${title} - ${artist}` : title;
 }
 
 export async function setVoiceStatus(client: Client, channelId: string | null, status: string): Promise<void> {

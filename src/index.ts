@@ -7,6 +7,7 @@ import { ensureFfmpegOnPath } from "./audio/ffmpeg.js";
 import { config } from "./config.js";
 import { closeDb } from "./db/database.js";
 import { ensureAllRequestHeaders, startRequestSweeper } from "./discord/requestChannel.js";
+import { ensureIcons } from "./discord/icons.js";
 import { initSocial } from "./social/socialHandlers.js";
 import {
   handleInteraction,
@@ -39,6 +40,7 @@ async function main(): Promise<void> {
   client.once(Events.ClientReady, async (ready) => {
     console.log(`Bemol listo como ${ready.user.tag}`);
     await registerSlashCommands();
+    await ensureIcons(ready).catch((error) => console.warn("[iconos] no pude preparar los emojis del panel, uso los normales:", error));
     await ensureAllRequestHeaders(ready).catch((error) => console.error("[canal de música] no pude preparar el panel", error));
     startRequestSweeper(ready);
     initSocial(ready);

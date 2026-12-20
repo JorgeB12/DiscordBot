@@ -241,7 +241,7 @@ async function handlePlaylist(interaction: ChatInputCommandInteraction, member: 
     try {
       const playlist = createPlaylist(member.id, member.displayName, nameArg!);
       await interaction.reply({
-        content: `✅ Playlist **${playlist.name}** creada. Añade canciones con \`/playlist añadir ${playlist.name}\` o con el botón 📋 del panel.`,
+        content: `✅ Playlist **${playlist.name}** creada. Añade canciones con \`/playlist añadir ${playlist.name}\` o desde **Cola** → **💾 Guardar en playlist**.`,
         flags: MessageFlags.Ephemeral,
       });
     } catch (error) {
@@ -427,7 +427,7 @@ export async function handleLibraryComponent(
     return true;
   }
 
-  // 📋 en el panel: con cola, preguntamos si guardamos solo la que suena o todo
+  // 💾 en la vista de cola: con cola, preguntamos si guardamos solo la que suena o todo
   if (id === LIB_IDS.savePanel && interaction.isButton()) {
     const queue = queueSnapshot(member);
     if (!queue.length) {
@@ -460,7 +460,7 @@ export async function handleLibraryComponent(
   if ((id === LIB_IDS.saveScopeSong || id === LIB_IDS.saveScopeQueue) && interaction.isButton()) {
     const pending = pendingSaves.get(saveKey(member));
     if (!pending) {
-      await interaction.update({ content: "Esa elección ya caducó; vuelve a pulsar 📋.", components: [] });
+      await interaction.update({ content: "Esa elección ya caducó; vuelve a pulsar 💾.", components: [] });
       return true;
     }
     if (id === LIB_IDS.saveScopeSong) {
@@ -783,7 +783,7 @@ function playlistEmbed(playlist: Playlist, tracks: LibrarySong[], page: number):
     .setColor(BEMOL_COLOR)
     .setAuthor({ name: "🎧  Playlist" })
     .setTitle(playlist.name)
-    .setDescription(lines.length ? lines.join("\n") : "*Vacía. Añade canciones con `/playlist añadir` o con el botón 📋 del panel.*")
+    .setDescription(lines.length ? lines.join("\n") : "*Vacía. Añade canciones con `/playlist añadir` o desde Cola → 💾 Guardar en playlist.*")
     .setFooter({
       text: [
         `${tracks.length} ${tracks.length === 1 ? "canción" : "canciones"}`,

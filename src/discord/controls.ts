@@ -12,6 +12,7 @@ import {
 import type { Song } from "../audio/musicPlayer.js";
 import type { LoopMode } from "../audio/types.js";
 import { formatDuration } from "../util/time.js";
+import { icon } from "./icons.js";
 
 export const CONTROL_IDS = {
   previous: "bemol:prev",
@@ -73,41 +74,41 @@ export function playerControls(options: {
 }): ActionRowBuilder<ButtonBuilder>[] {
   const pause = new ButtonBuilder()
     .setCustomId(CONTROL_IDS.pause)
-    .setEmoji(options.paused ? "▶️" : "⏸️")
+    .setEmoji(icon(options.paused ? "play" : "pause"))
     .setStyle(options.paused ? ButtonStyle.Success : ButtonStyle.Primary);
 
   // El modo de repetición se ve en el emoji y el color; el texto no cambia para
   // que el botón no cambie de ancho al pulsarlo (el pie del panel lo detalla).
   const loop = new ButtonBuilder()
     .setCustomId(CONTROL_IDS.loop)
-    .setEmoji(options.loop === "track" ? "🔂" : "🔁")
+    .setEmoji(icon(options.loop === "track" ? "repeat_once" : "repeat"))
     .setStyle(options.loop === "off" ? ButtonStyle.Secondary : ButtonStyle.Primary);
 
   const transport = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
       .setCustomId(CONTROL_IDS.previous)
-      .setEmoji("⏮️")
+      .setEmoji(icon("previous"))
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(!options.hasPrevious),
     pause,
     new ButtonBuilder()
       .setCustomId(CONTROL_IDS.skip)
-      .setEmoji("⏭️")
+      .setEmoji(icon("next"))
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
       .setCustomId(CONTROL_IDS.shuffle)
-      .setEmoji("🔀")
+      .setEmoji(icon("shuffle"))
       .setStyle(ButtonStyle.Secondary),
     loop,
   );
 
-  // Añadir y guardar: la biblioteca va ligada a quien pulsa.
+  // Cuatro botones como mucho: con cinco, los textos empujan el último a otra fila.
+  // Guardar en playlist está en la vista de cola.
   const library = new ActionRowBuilder<ButtonBuilder>().addComponents(
     addButton(),
     queueButton(),
-    new ButtonBuilder().setCustomId(LIB_IDS.favToggle).setEmoji("❤️").setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId(LIB_IDS.savePanel).setEmoji("📋").setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId(CONTROL_IDS.stop).setEmoji("⏹️").setStyle(ButtonStyle.Danger),
+    new ButtonBuilder().setCustomId(LIB_IDS.favToggle).setEmoji(icon("like")).setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId(CONTROL_IDS.stop).setEmoji(icon("stop")).setStyle(ButtonStyle.Secondary),
   );
 
   return [transport, library];
@@ -115,21 +116,21 @@ export function playerControls(options: {
 
 /** Botones cuando la cola se ha acabado: solo lo que tiene sentido hacer. */
 export function idleControls(): ActionRowBuilder<ButtonBuilder>[] {
-  return [new ActionRowBuilder<ButtonBuilder>().addComponents(addButton())];
+  return [new ActionRowBuilder<ButtonBuilder>().addComponents(addButton(ButtonStyle.Primary))];
 }
 
-function addButton(): ButtonBuilder {
+function addButton(style: ButtonStyle.Primary | ButtonStyle.Secondary = ButtonStyle.Secondary): ButtonBuilder {
   return new ButtonBuilder()
     .setCustomId(CONTROL_IDS.add)
-    .setEmoji("➕")
+    .setEmoji(icon("add"))
     .setLabel("Añadir")
-    .setStyle(ButtonStyle.Success);
+    .setStyle(style);
 }
 
 function queueButton(): ButtonBuilder {
   return new ButtonBuilder()
     .setCustomId(CONTROL_IDS.queue)
-    .setEmoji("📃")
+    .setEmoji(icon("queue"))
     .setLabel("Cola")
     .setStyle(ButtonStyle.Secondary);
 }
@@ -193,9 +194,9 @@ export function queueControls(
         .setLabel("Actualizar")
         .setStyle(ButtonStyle.Secondary),
       new ButtonBuilder()
-        .setCustomId(LIB_IDS.queueSave)
+        .setCustomId(LIB_IDS.savePanel)
         .setEmoji("💾")
-        .setLabel("Guardar cola")
+        .setLabel("Guardar en playlist")
         .setStyle(ButtonStyle.Secondary),
     ),
   );
