@@ -1,0 +1,9 @@
+[Unit]
+Description=Busca cambios de Bemol en GitHub cada 2 minutos
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=2min
+
+[Install]
+WantedBy=timers.target

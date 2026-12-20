@@ -1,0 +1,14 @@
+[Unit]
+Description=Deploy automatico de Bemol desde GitHub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+ExecStart=/bin/bash /home/ubuntu/bemol/deploy/auto-deploy.sh
+TimeoutStartSec=20min
+# Prioridad baja: compilar no debe entrecortar la música.
+Nice=15
+IOSchedulingClass=idle
